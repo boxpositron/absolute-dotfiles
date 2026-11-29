@@ -10,7 +10,7 @@ Some work has to wait: a watcher collecting a day of data, a deploy settling on 
 
 ## Decisions
 
-- Every due Studio reminder shows in Herdr, not only session ones: a reminder with a plan gets Resume or Start; a plain one ("Call Ada about the deposit") gets Snooze, Done and Studio.
+- Every due Studio reminder shows in Herdr, not only session ones: a reminder with a plan gets Resume or Start; a plain one ("Call Ada about the deposit") gets Start too, a session that helps with it in its client's folder, beside Snooze, Done and Studio.
 - They show as cards in the priority queue, which opens by itself when a new one falls due, beside questions and finished turns.
 - Nothing starts by itself: a session resumes or starts when you press Resume or Start.
 - Herdr's Studio key becomes a "Read and drafts" key, so the cards can snooze and complete reminders and the commands can create them.
@@ -22,7 +22,7 @@ Some work has to wait: a watcher collecting a day of data, a deploy settling on 
 - No automatic resume or start at the due time.
 - No change to Studio: no new reminder fields, pages or emails.
 - No Telegram delivery: Studio's Home already lists due reminders, and Alfred is unchanged.
-- No folder picker for a plain reminder about a PRD: it offers the PRD itself (the PRDs panel's focus view); a session needs a plan.
+- No folder picker: a plain reminder's Start opens in its client's folder, found by name, else `~`. A reminder about a PRD also offers the PRD itself (the PRDs panel's focus view).
 - Watchers a session started don't survive its parking (they end with it). The `later` skill says so: what collects data while a session is parked must outlive it (a launchd or systemd job, CI, the service's own logs or metrics, or a detached script that writes a file), and the plan's prompt says where the data lands.
 
 ## Architecture
@@ -61,10 +61,10 @@ studio-reminders done <id>
 studio-reminders run <id> [--fresh]
 ```
 
-- `due` prints `{read_at, problem, reminders: [...]}`: the open reminders due now (`list_reminders`, open, `due_by` today, then those whose time has come; an all-day one from the start of its day), each `{id, title, note (without the plan block), plan | null, plan_error, due_on, due_at, due (ms), since (ms), late, repeats, about, studio_url}`, where `since` is when it came due for you: its due time, or the end of a snooze kept here. Studio is asked at most once a minute; the last answer is kept in `~/.local/state/studio-reminders/due.json` and stays, with the problem named, while Studio can't be reached.
+- `due` prints `{read_at, problem, reminders: [...]}`: the open reminders due now (`list_reminders`, open, `due_by` today, then those whose time has come; an all-day one from the start of its day), each `{id, title, note (without the plan block), plan | null, plan_error, due_on, due_at, due (ms), since (ms), late, repeats, about, studio_url, start_cwd}`, where `since` is when it came due for you: its due time, or the end of a snooze kept here. Studio is asked at most once a minute; the last answer is kept in `~/.local/state/studio-reminders/due.json` and stays, with the problem named, while Studio can't be reached.
 - `add` writes the plan block into the note (`create_reminder`, with an idempotency key) and prints `{id, due_on, due_at, studio_url}`. Times are Lagos time, as Studio's are.
 - `snooze` moves the due time (`update_reminder`); `tomorrow` is 09:00 the next day. Studio's MCP has no snooze that keeps a series, and moving a repeating reminder's date or time moves its whole series, so a repeating reminder's snooze is kept in `~/.local/state/studio-reminders/snoozed.json` instead, until Studio no longer has it due at that time; it comes back as a new card when the snooze ends. `done` completes it (`complete_reminder`: a repeating one moves to its next date).
-- `run` carries out the plan and then completes the reminder: `resume` runs `omo-sessions open <machine> <session> [--fresh] -- <message>`, the message `Your Studio reminder "<title>" is due (<studio_url>).`, then the note and the prompt; `start` runs `omo-sessions open <machine> --start [--tmux <tmux>] --cwd <cwd> -- <prompt and the reminder>`, so a start on another machine goes through `hc exec` and shows in Herdr the way a resume does. It prints `{id, did, next}` (`next`: a repeating reminder's next date). A failure leaves the reminder open and exits 1 with the reason; a session that opened but whose reminder couldn't be ticked off says so.
+- `run` carries out the plan and then completes the reminder: `resume` runs `omo-sessions open <machine> <session> [--fresh] -- <message>`, the message `Your Studio reminder "<title>" is due (<studio_url>).`, then the note and the prompt; `start` runs `omo-sessions open <machine> --start [--tmux <tmux>] --cwd <cwd> -- <prompt and the reminder>`, so a start on another machine goes through `hc exec` and shows in Herdr the way a resume does. A plain reminder (no plan block) starts a session on this machine in `start_cwd`: the folder of the client it is about (or of the PRD's, task's, invoice's or contract's client), found by name, case aside, at the top or one level down of the folders listed in `~/.config/studio-reminders/folders` (one a line, from `~` or absolute; without the file `~/Company/Code` and `~/Projects`), else `~`. Its task is `My Studio reminder "<title>" is due (<studio_url>). It is about ... Help me handle it.`, then the note. `due` gives `start_cwd` for plain reminders only, null for one with a plan or a plan it can't read. It prints `{id, did, next}` (`next`: a repeating reminder's next date). A failure leaves the reminder open and exits 1 with the reason; a session that opened but whose reminder couldn't be ticked off says so.
 
 ### `omo-sessions`
 
@@ -76,7 +76,7 @@ studio-reminders run <id> [--fresh]
 - The queue's hidden copy runs `studio-reminders due` at most once a minute, and again right after a card's action, and adds a card per due reminder: kind `reminder`, labelled DUE in the blocked colour, counted among those that need you, its key the reminder's id and due time (a snoozed reminder that falls due again is a new card, so it opens the column again).
 - The card: DUE, then the plan's tmux session or the reminder's `about` label (the client, PRD or task) and another machine's name in yellow; when it was due (the time of day and how late, as other cards say when they were queued); the title; the note in Markdown; and a line saying what the plan does ("Resumes *export check* on this Mac in ~/worktrees/acme/lima", "Starts a session in ~/code/site: Check staging's status page...").
 - A long note shows its first paragraph, cut near 280 characters, with Full note to read the rest.
-- Actions: Resume and Fresh (resume plans), Start (start plans), In 1h and Tomorrow (09:00) to snooze it, Done, Studio (opens `studio_url`), and PRD for a reminder about a PRD (`studio-prds prd <id>`, opened in the preview's focus mode as the PRDs panel does). Resume, Fresh and Start run `studio-reminders run`, which shows the session in Herdr and completes the reminder; the card goes once `due` no longer lists it. A failure shows under the card's actions, as a reply that failed to send does.
+- Actions: Resume and Fresh (resume plans), Start (start plans, and plain reminders, its tooltip naming the folder), In 1h and Tomorrow (09:00) to snooze it, Done, Studio (opens `studio_url`), and PRD for a reminder about a PRD (`studio-prds prd <id>`, opened in the preview's focus mode as the PRDs panel does). Resume, Fresh and Start run `studio-reminders run`, which shows the session in Herdr and completes the reminder; the card goes once `due` no longer lists it. A failure shows under the card's actions, as a reply that failed to send does.
 - Pins, the column opening for a new card and closing when empty work as for every other card.
 
 ### Agents: `later` skill and `/sq`

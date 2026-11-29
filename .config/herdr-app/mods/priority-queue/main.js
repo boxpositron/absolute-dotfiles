@@ -13,7 +13,8 @@
 //   - a session agent-state holds blocked (a goal blocked with a reason) that no other card covers.
 //   - a Studio reminder that has fallen due (`studio-reminders due`, read once a minute and right after a card's action):
 //     its note and what its plan does. Resume, Fresh and Start carry the plan out (`studio-reminders run`, which shows
-//     the session in Herdr and ticks the reminder off); Snooze 1h, Tomorrow and Done change it; Studio opens it there,
+//     the session in Herdr and ticks the reminder off), and a reminder without a plan has Start too, a session that
+//     helps you with it in its client's folder (`start_cwd`); Snooze 1h, Tomorrow and Done change it; Studio opens it there,
 //     and PRD the PRD it is about in the preview's focus mode, as the PRDs panel does. A reminder that falls due again
 //     (snoozed, or the next date of a repeating one) is a new card.
 // Questions, failures and blocks come first, then finished turns, each the longest waiting first, as
@@ -719,16 +720,19 @@ export default class PriorityQueue extends View {
         .text_color(r.plan ? t.working : t.blocked).child(line)));
   }
 
-  // A reminder card's buttons: its plan's (Resume and Fresh, or Start), the snoozes and Done, then Studio and the PRD.
+  // A reminder card's buttons: its plan's (Resume and Fresh, or Start; Start for one without a plan), the snoozes and
+  // Done, then Studio and the PRD.
   reminderActions(t, it) {
     const r = it.reminder, p = r.plan, busy = this.working.get(it.key), st = this.status.get(it.key);
     const act = (args, doing) => (cx) => this.remind(it, args, doing, cx);
+    const folder = r.start_cwd && (r.start_cwd === home() ? "~" : r.start_cwd.startsWith(`${home()}/`) ? `~${r.start_cwd.slice(home().length)}` : r.start_cwd);
     return v_flex().gap(6).pt(2)
       .child(h_flex().flex_wrap().gap(6).items_center()
         .when(p?.do === "resume", (el) => el
           .child(this.button(t, `rs-${it.key}`, "RESUME", "terminal", "Reopen the session, told why it's back, and tick the reminder off", act(["run", r.id], "Resuming")))
           .child(this.button(t, `rf-${it.key}`, "FRESH", "plus", "Start a new session from that session's handoff, and tick the reminder off", act(["run", r.id, "--fresh"], "Starting fresh"))))
         .when(p?.do === "start", (el) => el.child(this.button(t, `rt-${it.key}`, "START", "terminal", "Start a session on its task, and tick the reminder off", act(["run", r.id], "Starting"))))
+        .when(Boolean(folder), (el) => el.child(this.button(t, `rt-${it.key}`, "START", "terminal", `Start a session in ${folder} that helps you with it, and tick the reminder off`, act(["run", r.id], "Starting"))))
         .child(this.button(t, `rh-${it.key}`, "IN 1H", "clock", "Snooze it: it comes back in an hour", act(["snooze", r.id, "1h"], "Snoozing")))
         .child(this.button(t, `rm-${it.key}`, "TOMORROW", "clock", "Snooze it: it comes back at 09:00 tomorrow (Lagos time)", act(["snooze", r.id, "tomorrow"], "Snoozing")))
         .child(this.button(t, `rd-${it.key}`, "DONE", "check", r.repeats === "none" ? "Tick it off in Studio" : "Tick it off: it moves to its next date", act(["done", r.id], "Ticking it off"), t.done))

@@ -1,6 +1,6 @@
 // studio-reminders' commands. See docs/specs/2026-11-29-studio-reminder-sessions-design.md in the dotfiles.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { noteWith, readPlan, splitNote, type Plan } from "./plan.ts";
@@ -19,8 +19,11 @@ const USAGE = `studio-reminders: Studio reminders that bring work back, shown as
 
 Times are Lagos time, as Studio's are. A reminder's plan (--resume: reopen that omo session; --start: a new session
 on the task --prompt, in --cwd) goes last in its note, in a \`\`\`herdr block, and run carries it out with
-omo-sessions open on its machine (agent-state's name, default this one), then ticks the reminder off. due prints
-the open reminders due now; add, snooze, done and run print what they did. A repeating reminder's snooze is kept
+omo-sessions open on its machine (agent-state's name, default this one), then ticks the reminder off. A reminder
+without a plan, run, starts a session here that helps you with it, in its client's folder when one is found in the
+folders listed in ~/.config/studio-reminders/folders, one a line (without it ~/Company/Code and ~/Projects), else
+in ~. due prints the open reminders due now, a plain one with the folder run would start in; add, snooze, done and
+run print what they did. A repeating reminder's snooze is kept
 here, since moving it in Studio would move its whole series.`;
 
 export class Usage extends Error {}
@@ -33,6 +36,11 @@ export interface Deps {
   state: string;
   machine: string;
   omoSessions: string;
+  home: string;
+  // Where client work is kept, each searched in turn for a client's folder.
+  roots: string[];
+  // The folders in a folder, by name; none when it isn't there.
+  ls(dir: string): string[];
   out(text: string): void;
   err(text: string): void;
 }
@@ -64,6 +72,8 @@ export interface Due {
   repeats: string;
   about: StudioReminder["about"];
   studio_url: string;
+  // Where run starts a session for a reminder without a plan; null for one with a plan, or one it can't read.
+  start_cwd: string | null;
 }
 
 const FRESH = 60_000;
@@ -121,13 +131,32 @@ function setSnooze(d: Deps, id: string, value: { due: number; until: number } | 
   writeJson(snoozeFile(d), all);
 }
 
-export function shape(r: StudioReminder, snoozed: Snoozes): Due {
+export function shape(d: Pick<Deps, "home" | "roots" | "ls">, r: StudioReminder, snoozed: Snoozes): Due {
   const { text, plan, error } = splitNote(r.note ?? "");
   const due = dueOf(r), s = snoozed[r.reminder_id];
   return {
     id: r.reminder_id, title: r.title, note: text, plan, plan_error: error, due_on: r.due_on, due_at: r.due_at ?? null, due,
     since: s && s.due === due ? s.until : due, late: Boolean(r.late), repeats: r.repeats, about: r.about ?? null, studio_url: r.studio_url,
+    start_cwd: plan || error ? null : startFolder(d, r.about ?? null),
   };
+}
+
+// The folder a session for a reminder without a plan starts in: its client's (the client it is about, or the client
+// of the PRD, task, invoice or contract it is about), found by name at the top of a root or one level down, else home.
+export function startFolder(d: Pick<Deps, "home" | "roots" | "ls">, about: StudioReminder["about"]): string {
+  const client = about?.type === "client" ? about.label : about?.client;
+  const want = (client ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!want) return d.home;
+  const named = (dir: string) => d.ls(dir).find((name) => name.toLowerCase() === want);
+  for (const root of d.roots) {
+    const top = named(root);
+    if (top) return join(root, top);
+    for (const sub of d.ls(root)) {
+      const deep = named(join(root, sub));
+      if (deep) return join(root, sub, deep);
+    }
+  }
+  return d.home;
 }
 
 async function due(d: Deps) {
@@ -148,7 +177,7 @@ async function due(d: Deps) {
       problem = message(e);
     }
   }
-  const list = (reminders ?? []).map((r) => shape(r, snoozed)).filter((r) => r.since <= now).sort((a, b) => a.since - b.since);
+  const list = (reminders ?? []).map((r) => shape(d, r, snoozed)).filter((r) => r.since <= now).sort((a, b) => a.since - b.since);
   d.out(JSON.stringify({ read_at: now, studio_read_at: at, problem, reminders: list }));
 }
 
@@ -257,14 +286,25 @@ export function startTask(r: { title: string; studio_url: string }, text: string
   return `${prompt}\n\nThis session was started by the Studio reminder "${r.title}" (${r.studio_url})${text ? `:\n\n${text}` : "."}`;
 }
 
+// The task of a session started for a reminder without a plan: help with the reminder.
+export function helpTask(r: { title: string; studio_url: string; about: StudioReminder["about"] }, text: string) {
+  const a = r.about, client = a && a.type !== "client" && a.client ? ` (${a.client})` : "";
+  const about = a?.label ? ` It is about the ${a.type} ${a.label}${client}.` : "";
+  return [`My Studio reminder "${r.title}" is due (${r.studio_url}).${about} Help me handle it.`, text].filter(Boolean).join("\n\n");
+}
+
 async function runPlan(d: Deps, argv: string[]) {
   const { pos, opts: o } = parseArgs(argv, [], ["--fresh"]);
   if (pos.length !== 1) throw new Usage("run <id> [--fresh]");
   const r = await openReminder(d, pos[0]);
   const { text, plan, error } = splitNote(r.note ?? "");
-  if (!plan) throw new Error(error ? `Its plan couldn't be read: ${error}.` : `"${r.title}" has no plan to run.`);
+  if (error) throw new Error(`Its plan couldn't be read: ${error}.`);
   let args: string[], did: string;
-  if (plan.do === "resume") {
+  if (!plan) {
+    if (o["--fresh"]) throw new Usage("--fresh goes with a plan that resumes a session");
+    args = ["open", d.machine, "--start", "--cwd", startFolder(d, r.about ?? null), "--", helpTask(r, text)];
+    did = "started";
+  } else if (plan.do === "resume") {
     args = ["open", plan.machine, plan.session, ...(o["--fresh"] ? ["--fresh"] : []), "--", resumeMessage(r, text, plan.prompt)];
     did = o["--fresh"] ? "fresh" : "resumed";
   } else {
@@ -300,6 +340,14 @@ export async function run(argv: string[], d: Deps): Promise<number> {
   }
 }
 
+// Where client work is kept: the folders listed in ~/.config/studio-reminders/folders, one a line (from ~ or absolute,
+// # for a comment), else ~/Company/Code and ~/Projects.
+function folderRoots(home: string): string[] {
+  const file = join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "studio-reminders/folders");
+  const listed = existsSync(file) ? readFileSync(file, "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")) : [];
+  return (listed.length ? listed : ["~/Company/Code", "~/Projects"]).map((p) => (p === "~" ? home : p.startsWith("~/") ? join(home, p.slice(2)) : p));
+}
+
 // agent-state's name for this machine, as omo-sessions finds it.
 function selfMachine(): string {
   if (process.env.OMO_MACHINE) return process.env.OMO_MACHINE;
@@ -328,6 +376,17 @@ export async function main(argv: string[]): Promise<number> {
     state: join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local/state"), "studio-reminders"),
     machine: selfMachine(),
     omoSessions: join(bin, "omo-sessions"),
+    home: homedir(),
+    roots: folderRoots(homedir()),
+    ls(dir) {
+      try {
+        return readdirSync(dir, { withFileTypes: true })
+          .filter((e) => !e.name.startsWith(".") && (e.isDirectory() || (e.isSymbolicLink() && statSync(join(dir, e.name), { throwIfNoEntry: false })?.isDirectory())))
+          .map((e) => e.name);
+      } catch {
+        return [];
+      }
+    },
     out: (text) => console.log(text),
     err: (text) => console.error(text),
   });

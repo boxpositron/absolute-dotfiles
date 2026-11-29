@@ -5,7 +5,7 @@ description: Use when a session has to wait before it can finish (data a watcher
 
 # later
 
-A Studio reminder can carry a plan: resume this omo session, or start a new one on a task. When it falls due, Herdr's priority queue shows it as a DUE card, and David's press of Resume (or Start) opens the session in Herdr and ticks the reminder off. Nothing opens by itself, and a reminder without a plan is just a reminder.
+A Studio reminder can carry a plan: resume this omo session, or start a new one on a task. When it falls due, Herdr's priority queue shows it as a DUE card, and David's press of Resume (or Start) opens the session in Herdr and ticks the reminder off. Nothing opens by itself. A reminder without a plan gets a Start too, a fresh session in its client's folder told to help with it, so a reminder that needs a particular session or folder, or a task worded for an agent, should carry a plan.
 
 ## Park this session until later
 

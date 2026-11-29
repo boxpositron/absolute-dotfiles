@@ -50,11 +50,20 @@ function studio(seed: Partial<Reminder>[]) {
   };
 }
 
+// The folders a reminder's client is looked for in, the roots first.
+const ROOTS = ["/home/me/code", "/home/me/Projects"];
+const FOLDERS: Record<string, string[]> = {
+  "/home/me/code": ["acme", "studio"],
+  "/home/me/code/studio": ["internal", "orbit"],
+  "/home/me/Projects": ["Orbit", "Blog"],
+};
+
 function harness(s: ReturnType<typeof studio>, opened = { code: 0, stdout: "", stderr: "" }) {
   const out: string[] = [], err: string[] = [], ran: string[][] = [];
   let now = NOW;
   const d: Deps = {
     studio: (tool, args) => s.call(tool, args), now: () => now, machine: "mac", omoSessions: "omo-sessions",
+    home: "/home/me", roots: ROOTS, ls: (dir) => FOLDERS[dir] ?? [],
     state: mkdtempSync(join(tmpdir(), "studio-reminders-")),
     async exec(cmd, args) { ran.push([cmd, ...args]); return opened; },
     out: (text) => out.push(text), err: (text) => err.push(text),
@@ -82,7 +91,8 @@ describe("due", () => {
     const { problem, reminders } = h.last();
     expect(problem).toBeNull();
     expect(reminders.map((r: { id: string }) => r.id)).toEqual([s.named(3), s.named(1), s.named(0)]);
-    expect(reminders[2]).toMatchObject({ note: "The export ran overnight.", plan: resumePlan, plan_error: null, due: Date.UTC(2026, 10, 29, 8, 30) });
+    expect(reminders[2]).toMatchObject({ note: "The export ran overnight.", plan: resumePlan, plan_error: null, start_cwd: null, due: Date.UTC(2026, 10, 29, 8, 30) });
+    expect(reminders[0]).toMatchObject({ plan: null, start_cwd: "/home/me" });
     expect(h.told("list_reminders")).toEqual([{ state: "open", due_by: "2026-11-29", limit: 500 }]);
   });
 
@@ -190,12 +200,34 @@ describe("run", () => {
     expect(h.told("complete_reminder")).toHaveLength(0);
   });
 
-  test("has nothing to run for a plain reminder or a plan it can't read", async () => {
-    const s = studio([{ title: "Call Ada" }, { note: "```herdr\n{\"do\": \"resume\"}\n```" }]);
+  test("starts a session that helps with a plain reminder, in its client's folder, then ticks it off", async () => {
+    const client = (label: string) => ({ type: "client", id: PRD, label, client: null });
+    const s = studio([
+      { title: "Work on the listings", note: "Email the directory.", about: client("Orbit") },
+      { title: "Read the brief", about: { type: "prd", id: PRD, label: "Checkout", client: "Acme" } },
+      { title: "Call Ada", about: client("Nobody Ltd") },
+    ]);
     const h = harness(s);
+    await h.go("due");
+    expect(h.last().reminders.map((r: { start_cwd: string }) => r.start_cwd))
+      .toEqual(["/home/me/code/studio/orbit", "/home/me/code/acme", "/home/me"]);
+    expect(await h.go("run", s.named(0))).toBe(0);
+    expect(h.ran[0]).toEqual(["omo-sessions", "open", "mac", "--start", "--cwd", "/home/me/code/studio/orbit", "--",
+      `My Studio reminder "Work on the listings" is due (${s.list[0].studio_url}). It is about the client Orbit. Help me handle it.\n\nEmail the directory.`]);
+    expect(h.told("complete_reminder")).toEqual([{ reminder_id: s.named(0) }]);
+    expect(h.last()).toEqual({ id: s.named(0), did: "started", next: null });
+    await h.go("run", s.named(1));
+    expect(h.ran[1].at(-1)).toBe(`My Studio reminder "Read the brief" is due (${s.list[1].studio_url}). It is about the prd Checkout (Acme). Help me handle it.`);
+    expect(await h.go("run", s.named(2), "--fresh")).toBe(2);
+  });
+
+  test("has nothing to run for a plan it can't read", async () => {
+    const s = studio([{ note: "```herdr\n{\"do\": \"resume\"}\n```" }]);
+    const h = harness(s);
+    expect(await h.go("due")).toBe(0);
+    expect(h.last().reminders[0]).toMatchObject({ plan: null, start_cwd: null });
     expect(await h.go("run", s.named(0))).toBe(1);
-    expect(await h.go("run", s.named(1))).toBe(1);
-    expect(h.err).toEqual(['studio-reminders: "Call Ada" has no plan to run.', "studio-reminders: Its plan couldn't be read: a resume plan needs the session to resume."]);
+    expect(h.err).toEqual(["studio-reminders: Its plan couldn't be read: a resume plan needs the session to resume."]);
     expect(h.ran).toEqual([]);
   });
 });
