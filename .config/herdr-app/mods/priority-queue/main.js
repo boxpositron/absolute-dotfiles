@@ -11,6 +11,11 @@
 //     "For you" part of the agent's last reply, the whole reply a click away. Seen clears it
 //     (`omo-status ack`) as looking at the pane does; Reply sends the agent its next prompt.
 //   - a session agent-state holds blocked (a goal blocked with a reason) that no other card covers.
+//   - a Studio reminder that has fallen due (`studio-reminders due`, read once a minute and right after a card's action):
+//     its note and what its plan does. Resume, Fresh and Start carry the plan out (`studio-reminders run`, which shows
+//     the session in Herdr and ticks the reminder off); Snooze 1h, Tomorrow and Done change it; Studio opens it there,
+//     and PRD the PRD it is about in the preview's focus mode, as the PRDs panel does. A reminder that falls due again
+//     (snoozed, or the next date of a repeating one) is a new card.
 // Questions, failures and blocks come first, then finished turns, each the longest waiting first, as
 // `omo-status next` goes. A card names its tmux session with the session's colour (tmux-session-tint), and when it
 // joined the queue: a time of day, then how long ago. A card with a question open counts down to when omo stops waiting
@@ -43,7 +48,7 @@
 // close by itself while one is pinned.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input } from "gpui-base";
-import { exec, home, appHome, theme, props, settings, shared, setShared, run, readTextFile, layout, window } from "herdr";
+import { exec, home, appHome, theme, props, settings, shared, setShared, run, readTextFile, layout, window, openOverlay } from "herdr";
 import { INK, isHud, spinner, display, frame, fill, caps, button as hudButton, title as hudTitle } from "./hud.js";
 
 const SEP = "|^|";
@@ -57,6 +62,7 @@ const KINDS = {
   blocked: { label: "BLOCKED", tone: "blocked", rank: 2 },
   done: { label: "FINISHED", tone: "done", rank: 1 },
   partial: { label: "STEP DONE", tone: "done", rank: 1 },
+  reminder: { label: "DUE", tone: "blocked", rank: 2 },
 };
 const GENERIC = new Set(["bun", "node", "omo", "zsh", "bash", "fish", "sh", "mosh-client", "ssh"]);
 // A reply longer than this is cut: shared values are kept on disk.
@@ -64,6 +70,8 @@ const MAX_TEXT = 20000;
 // A read that hasn't come back in this long is left behind for a new one.
 const STALL = 60000;
 const omoStatus = () => `${home()}/.local/bin/omo-status`;
+const bun = () => `${home()}/.bun/bin/bun`;
+const studioReminders = () => `${home()}/.local/bin/studio-reminders`;
 const mono = () => settings().font_family ?? "JetBrains Mono";
 
 function find(node, id) {
@@ -170,6 +178,34 @@ function summaryOf(text) {
   return out;
 }
 
+// A due reminder (studio-reminders due) as a card: named by the tmux session its plan uses, else what it is about.
+function reminderItem(r) {
+  const p = r.plan;
+  return {
+    key: `reminder|${r.id}|${r.since}`, kind: "reminder", pane: null, machine: p && p.machine !== "mac" ? p.machine : "",
+    session: p?.tmux ?? r.about?.client ?? r.about?.label ?? null, window: null, project: "", since: r.since, msg: r.note,
+    sid: null, at: null, name: r.title, reminder: r, looking: false,
+  };
+}
+
+// A long note's opening: its first paragraph, cut at a word near 280 characters. The card shows the rest on a click.
+function opening(note) {
+  const first = note.trim().split(/\n\s*\n/)[0];
+  if (first.length <= 280) return first;
+  const cut = first.slice(0, 280), space = cut.lastIndexOf(" ");
+  return `${space > 200 ? cut.slice(0, space) : cut}\u2026`;
+}
+
+// What a reminder's plan does when you press its button, or why it couldn't be read.
+function planLine(r) {
+  const p = r.plan;
+  if (!p) return r.plan_error ? `Its plan couldn't be read: ${r.plan_error}. Fix it in Studio.` : null;
+  const on = p.machine === "mac" ? "on this Mac" : `on ${p.machine}`;
+  const where = p.cwd ? ` in ${p.cwd.startsWith(`${home()}/`) ? `~${p.cwd.slice(home().length)}` : p.cwd}` : "";
+  if (p.do === "resume") return `Resumes ${p.name ? `"${p.name}"` : "its session"} ${on}${where}.`;
+  return `Starts a session ${on}${where}: ${p.prompt.length > 160 ? `${p.prompt.slice(0, 159)}\u2026` : p.prompt}`;
+}
+
 // The questions open in an agent-state session, each {header?, question, multiSelect?, options, askedAt, deadlineAt?,
 // required?} (older collectors leave the last two out).
 const questionsOf = (d) => (d.openQuestions ?? []).flatMap((q) =>
@@ -268,6 +304,8 @@ export default class PriorityQueue extends View {
     // card key -> {at, kind, questions, text}: answers sent or on their way, whose cards hold until the agent takes them.
     this.answered = new Map();
     this.replyTo = null;
+    // card key -> what its reminder action is doing, while studio-reminders runs.
+    this.working = new Map();
     this.width = 440;
     this.diagrams = {};
     this.drawing = new Set();
@@ -306,7 +344,8 @@ export default class PriorityQueue extends View {
   }
 
   publish(queue) {
-    const next = { items: queue, problem: this.problem };
+    const studio = this.due?.problem ? `Studio reminders may be missing: ${this.due.problem}` : null;
+    const next = { items: queue, problem: [this.problem, studio].filter(Boolean).join("\n\n") || null };
     if (JSON.stringify(shared("omo.queue") ?? null) !== JSON.stringify(next)) setShared("omo.queue", next);
     this.steer(queue);
   }
@@ -368,6 +407,7 @@ export default class PriorityQueue extends View {
       if (it.questions?.length) it.kind = "input";
     }
     for (const sid of [...this.details.keys()]) if (!items.some((it) => it.sid === sid)) this.details.delete(sid);
+    items.push(...(await this.readReminders()));
     const dismissed = new Set(shared("omo.queue.dismissed") ?? []);
     const shown = items.filter((it) => !dismissed.has(it.key))
       .sort((a, b) => KINDS[b.kind].rank - KINDS[a.kind].rank || a.since - b.since);
@@ -377,6 +417,22 @@ export default class PriorityQueue extends View {
     const pins = shared("omo.queue.pinned") ?? [], pinned = new Set(pins.map((p) => p.key));
     return [...live.map((it) => (pinned.has(it.key) ? { ...it, pinned: true } : it)),
       ...pins.filter((p) => !keys.has(p.key)).map((p) => ({ ...p, pinned: true, stale: true }))];
+  }
+
+  // Studio's reminders that have fallen due: studio-reminders due once a minute, and at once after a card's action
+  // (shared "omo.queue.reminders.changed"). One that can't run keeps the cards there were, and the column says why.
+  async readReminders() {
+    const nudged = shared("omo.queue.reminders.changed") ?? 0;
+    if (!this.due || Date.now() - this.dueAt >= 60000 || nudged > this.dueAt) {
+      this.dueAt = Date.now();
+      const r = await sh(bun(), [studioReminders(), "due"], 30000);
+      try {
+        this.due = JSON.parse(r.stdout);
+      } catch {
+        this.due = { reminders: this.due?.reminders ?? [], problem: r.stderr.trim() || "studio-reminders didn't run" };
+      }
+    }
+    return (this.due.reminders ?? []).map(reminderItem);
   }
 
   // The omo session id in each queued pane, from its transcript's name: one tmux listing per machine.
@@ -613,6 +669,7 @@ export default class PriorityQueue extends View {
   }
 
   body(t, it) {
+    if (it.kind === "reminder") return this.reminderBody(t, it);
     if (it.kind === "input" || (it.kind === "blocked" && it.questions?.length)) {
       const qs = it.questions?.length ? it.questions : [{ question: it.msg.replace(/^Needs your input:\s*/, "") || "It's waiting for you.", options: [] }];
       const answer = this.answerOf(it);
@@ -647,7 +704,80 @@ export default class PriorityQueue extends View {
       .child(label);
   }
 
+  // A due reminder: its note (a long one's opening, the rest a click away), and what its plan does or why it couldn't
+  // be read.
+  reminderBody(t, it) {
+    const r = it.reminder, line = planLine(r), short = r.note ? opening(r.note) : "";
+    const open = this.expanded.has(it.key), more = Boolean(r.note) && short !== r.note.trim();
+    return v_flex().gap(8)
+      .when(Boolean(r.note), (el) => el.child(this.markdown(t, `${open ? "n" : "o"}-${it.key}`, open ? r.note : short)))
+      .when(more, (el) => el.child(div().id(`more-${it.key}`).font_family(mono()).text_size(10.5).font_bold().text_color(t.working).cursor_pointer()
+        .hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => { open ? this.expanded.delete(it.key) : this.expanded.add(it.key); cx.notify(); })
+        .child(open ? "\u25b4 LESS" : "\u25be FULL NOTE")))
+      .when(Boolean(line), (el) => el.child(div().font_family(mono()).text_size(10.5).line_height(1.4)
+        .text_color(r.plan ? t.working : t.blocked).child(line)));
+  }
+
+  // A reminder card's buttons: its plan's (Resume and Fresh, or Start), the snoozes and Done, then Studio and the PRD.
+  reminderActions(t, it) {
+    const r = it.reminder, p = r.plan, busy = this.working.get(it.key), st = this.status.get(it.key);
+    const act = (args, doing) => (cx) => this.remind(it, args, doing, cx);
+    return v_flex().gap(6).pt(2)
+      .child(h_flex().flex_wrap().gap(6).items_center()
+        .when(p?.do === "resume", (el) => el
+          .child(this.button(t, `rs-${it.key}`, "RESUME", "terminal", "Reopen the session, told why it's back, and tick the reminder off", act(["run", r.id], "Resuming")))
+          .child(this.button(t, `rf-${it.key}`, "FRESH", "plus", "Start a new session from that session's handoff, and tick the reminder off", act(["run", r.id, "--fresh"], "Starting fresh"))))
+        .when(p?.do === "start", (el) => el.child(this.button(t, `rt-${it.key}`, "START", "terminal", "Start a session on its task, and tick the reminder off", act(["run", r.id], "Starting"))))
+        .child(this.button(t, `rh-${it.key}`, "IN 1H", "clock", "Snooze it: it comes back in an hour", act(["snooze", r.id, "1h"], "Snoozing")))
+        .child(this.button(t, `rm-${it.key}`, "TOMORROW", "clock", "Snooze it: it comes back at 09:00 tomorrow (Lagos time)", act(["snooze", r.id, "tomorrow"], "Snoozing")))
+        .child(this.button(t, `rd-${it.key}`, "DONE", "check", r.repeats === "none" ? "Tick it off in Studio" : "Tick it off: it moves to its next date", act(["done", r.id], "Ticking it off"), t.done))
+        .when(r.about?.type === "prd", (el) => el.child(this.button(t, `rp-${it.key}`, "PRD", "file-text", `Read the PRD: ${r.about.label ?? ""}`, (cx) => this.readPrd(it, cx))))
+        .child(this.button(t, `ro-${it.key}`, "STUDIO", "monitor", "Open the reminder in Studio", () => exec("open", [r.studio_url]).catch(() => null))))
+      .when(Boolean(busy), (el) => el.child(h_flex().gap(6).items_center().font_family(mono()).text_size(10.5).font_bold().text_color(t.working)
+        .child(this.hud ? spinner(t.working, 12, 900) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900))
+        .child(`${busy.toUpperCase()}\u2026`)))
+      .when(Boolean(st) && !busy, (el) => el.child(div().text_size(11.5).line_height(1.4).text_color(t.ansi1).child(st)));
+  }
+
+  // A reminder card's action: studio-reminders <args>. Once it is done the card goes at once (Seen: keyed on when the
+  // reminder came due, so one that falls due again is a new card), and the hidden copy reads the due reminders again.
+  remind(it, args, doing, cx) {
+    if (this.working.has(it.key)) return;
+    this.working.set(it.key, doing);
+    this.status.delete(it.key);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await exec(bun(), [studioReminders(), ...args], { timeout: 90000 }).catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+      this.working.delete(it.key);
+      if (r.code === 0) {
+        this.unpin(it.key);
+        this.seen(it, cx);
+        setShared("omo.queue.reminders.changed", Date.now());
+      } else {
+        this.status.set(it.key, r.stderr.trim().replace(/^studio-reminders: /, "") || `studio-reminders ${args[0]} failed (${r.code})`);
+      }
+      cx.notify();
+    });
+  }
+
+  // The PRD a reminder is about, as the PRDs panel shows it: fetched now from Studio, in the preview's focus mode.
+  readPrd(it, cx) {
+    if (this.working.has(it.key)) return;
+    this.working.set(it.key, "Reading the PRD");
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await exec(`${home()}/.local/bin/studio-prds`, ["prd", it.reminder.about.id], { timeout: 30000 }).catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+      this.working.delete(it.key);
+      const file = r.code === 0 ? r.stdout.trim() : "";
+      if (file) openOverlay({ mod: "preview", kind: "dialog", frame: "none", width: 0.94, height: 0.92, props: { file, zen: true } });
+      else this.status.set(it.key, r.stderr.trim() || `studio-prds prd failed (${r.code})`);
+      cx.notify();
+    });
+  }
+
   actions(t, it) {
+    if (it.kind === "reminder") return this.reminderActions(t, it);
     const st = this.status.get(it.key), held = this.answered.has(it.key);
     const canReply = Boolean(it.sid && it.at) && !held;
     const options = Boolean(it.questions?.some((q) => q.options?.length));
@@ -754,7 +884,7 @@ export default class PriorityQueue extends View {
   // When the card joined the queue, as a time of day (with the date when it isn't today), then how long ago.
   queuedAt(t, it, now) {
     return h_flex().id(`at-${it.key}`).flex_none().gap(4).items_center().font_family(mono()).text_size(10.5)
-      .tooltip(`Queued ${fullStamp(it.since)}`)
+      .tooltip(`${it.kind === "reminder" ? "Due" : "Queued"} ${fullStamp(it.since)}`)
       .child(div().text_color(t.muted).child(stamp(it.since, now)))
       .child(div().text_color(t.dim).child(`\u00b7 ${ago(now - it.since)}`));
   }
@@ -835,7 +965,8 @@ export default class PriorityQueue extends View {
     if (this.headless) {
       // omo's state, a Seen, a pin, or where you are looking changed: read again.
       const w = shared("tmux.where");
-      const sig = JSON.stringify([shared("omo.list")?.out ?? null, shared("omo.queue.dismissed") ?? null, shared("omo.queue.pinned") ?? null, w?.on ?? null, w?.pane ?? null, Boolean(window()?.active)]);
+      const sig = JSON.stringify([shared("omo.list")?.out ?? null, shared("omo.queue.dismissed") ?? null, shared("omo.queue.pinned") ?? null, w?.on ?? null, w?.pane ?? null, Boolean(window()?.active),
+        shared("omo.queue.reminders.changed") ?? null]);
       if (sig !== this.sig) { this.sig = sig; this.refresh(cx); }
       return div();
     }
@@ -879,7 +1010,7 @@ export default class PriorityQueue extends View {
       .when(items.length === 0, (el) => el.child(v_flex().flex_1().items_center().justify_center().gap(8).px(24)
         .child(svg("mods/workspace-chrome/circle-check.svg").size(22).text_color(t.done))
         .child(div().text_size(13).text_color(t.muted).child("Nothing needs you."))
-        .child(div().text_size(11.5).text_center().text_color(t.dim).child("This column opens when an agent asks you something, fails or finishes."))))
+        .child(div().text_size(11.5).text_center().text_color(t.dim).child("This column opens when an agent asks you something, fails or finishes, or a Studio reminder falls due."))))
       .when(items.length > 0, (el) => el.child(v_flex().id("queue-list").flex_1().min_h(0).px(10).py(10).gap(10).overflow_y_scrollbar()
         .children(items.flatMap((it, i) => (group(it) === 2 && (i === 0 || group(items[i - 1]) !== 2)
           ? [this.pinRule(t, pins), this.card(t, it, now)] : [this.card(t, it, now)])))));

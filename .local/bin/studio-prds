@@ -21,14 +21,12 @@
 # Studio is asked again only when the set of bound tasks changes or its last answer is a minute old;
 # when it can't be reached, the last answer stays, with the problem named.
 #
-# The key is a read-only Studio API key in the login Keychain, service boxmarshall-studio-herdr:
-#   security add-generic-password -U -a "$USER" -s boxmarshall-studio-herdr -w '<key>'
-# STUDIO_ORIGIN and STUDIO_KEY override the address and the key (for a local Studio).
+# Studio is called through studio-mcp, which says where the key is (the login Keychain item
+# boxmarshall-studio-herdr on a Mac) and takes STUDIO_ORIGIN and STUDIO_KEY for a local Studio.
 set -uo pipefail
 PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH
 export LC_ALL=en_US.UTF-8
 
-origin=${STUDIO_ORIGIN:-https://studio.boxmarshall.com}
 state=${XDG_STATE_HOME:-$HOME/.local/state}
 cache=$state/studio-prds/last.json
 work=$state/omo-work/sessions
@@ -40,33 +38,16 @@ answer=""
 # Calls Studio MCP tool $1 with the JSON arguments $2: sets answer to the tool's JSON and returns 0, or
 # sets problem and returns 1.
 mcp_call() {
-  local tool=$1 args=$2 key request raw code json why
-  answer="" problem=""
-  key=${STUDIO_KEY:-$(security find-generic-password -s boxmarshall-studio-herdr -w 2>/dev/null)}
-  if [[ -z $key ]]; then
-    problem="No Studio key in the Keychain (boxmarshall-studio-herdr). Make a read-only API key in Studio and add it with: security add-generic-password -U -a \"\$USER\" -s boxmarshall-studio-herdr -w '<key>'"
-    return 1
+  local err
+  err=$(mktemp)
+  if answer=$("$HOME/.local/bin/studio-mcp" "$1" "$2" 2>"$err"); then
+    problem=""
+  else
+    answer="" problem=$(<"$err")
+    [[ -n $problem ]] || problem="studio-mcp couldn't call $1"
   fi
-  request=$(jq -nc --arg tool "$tool" --argjson args "$args" '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: $tool, arguments: $args}}')
-  raw=$(curl -sS --max-time 15 -X POST "$origin/mcp" -H 'accept: application/json, text/event-stream' -H 'content-type: application/json' \
-    -H "authorization: Bearer $key" --data "$request" -w $'\n%{http_code}' 2>&1)
-  code=${raw##*$'\n'} raw=${raw%$'\n'*}
-  json=$(sed -n 's/^data: //p' <<<"$raw" | tail -n 1)
-  [[ -n $json ]] || json=$raw
-  if [[ $code == 401 || $code == 403 ]]; then
-    problem="Studio refused the key ($code). Make a new read-only key and add it to the Keychain."
-    return 1
-  elif [[ $code != 200 ]]; then
-    problem="Studio didn't answer (${code:-no response}): $(head -c 200 <<<"$raw")"
-    return 1
-  elif jq -e '.result.isError != true and (.result.content[0].text | fromjson? | type == "object")' <<<"$json" >/dev/null 2>&1; then
-    answer=$(jq -c '.result.content[0].text | fromjson' <<<"$json")
-    return 0
-  fi
-  why=$(jq -r '.result.content[0].text as $t | if $t then (($t | fromjson? | .error.message?) // $t) else (.error.message // empty) end' <<<"$json" 2>/dev/null)
-  problem="Studio couldn't answer $tool: ${why:-$(head -c 200 <<<"$raw")}"
-  [[ $why == *"$tool"* && $why == *[Nn]ot\ found* ]] && problem="This Studio doesn't have $tool yet: deploy it."
-  return 1
+  rm -f "$err"
+  [[ -z $problem ]]
 }
 
 if [[ ${1:-} == prd ]]; then

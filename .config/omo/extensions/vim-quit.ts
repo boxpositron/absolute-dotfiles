@@ -94,7 +94,8 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(request.action === "reboot" ? "Restarting this session" : "Closing this session (kept in the library)", "info");
 				ctx.shutdown();
 			} else if (request.action === "message" && request.text) {
-				const framed = `[Handoff ${request.handoff ?? ""} from ${request.from ?? "another session"}] ${request.text}`;
+				// A message with no handoff (a Studio reminder falling due, through `omo-sessions resume`) says what it is.
+				const framed = request.handoff ? `[Handoff ${request.handoff} from ${request.from ?? "another session"}] ${request.text}` : request.text;
 				pi.sendUserMessage(framed, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
 				if (request.handoff) void omoSessions(["taken", request.handoff, sid]);
 			}

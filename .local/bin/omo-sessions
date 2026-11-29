@@ -36,10 +36,18 @@ omo-sessions: closed sessions, and work passed between sessions
 
   list                         The library, newest first
   park <session> | --all       File a session and close it (--all: every idle or finished pane)
-  resume <session> | --all     Reopen a parked session; it leaves the library when it starts
-  fresh <session>              Start a new session from a parked or live session's handoff
-  open <machine> <session> [--fresh]
-                               Reopen (or start fresh) on a machine and show it in Herdr
+  resume <session> [-- <message>] | --all
+                               Reopen a parked session (telling it <message> first); it leaves the
+                               library when it starts. A live one is told <message> where it runs
+  fresh <session> [-- <message>]
+                               Start a new session from a parked or live session's handoff
+  open <machine> <session> [--fresh] [-- <message>]
+  open <machine> --start [--tmux <session>] [--cwd <dir>] -- <task>
+                               Reopen (or start fresh, or start on a task) on a machine and show it in Herdr
+  later (--in <30m | 2h | 1d> | --at "YYYY-MM-DD HH:MM" | --on YYYY-MM-DD) [--title T] [--prompt P]
+        [--about <type>:<id>] [--note N] [--stay]
+                               Run by a session that has to wait: a Studio reminder that resumes it (Lagos
+                               time), then the session parks once its turn ends, unless --stay
   handoff [--on <machine>] [--cwd <dir>] <session|new> <task...>
                                Give a task to a running session, or to a new one
   start [--tmux <session>] [--cwd <dir>] <task...>
@@ -268,10 +276,13 @@ cmd_resume() {
     jq -r '.sessions[].sid' "$library" | while read -r each; do cmd_resume "$each"; done
     return
   fi
-  local file sid entry cwd
+  local file sid entry cwd message=""
   file=$(session_file "${1:?session required}") || die "no session matches $1"
+  shift
+  if [[ ${1:-} == -- ]]; then shift; message="$*"; fi
   sid=$(sid_of "$file")
   if is_live "$sid"; then
+    [[ -z $message ]] || write_request "$sid" "$(jq -cn --arg text "$message" '{action: "message", text: $text}')"
     pane_of "$sid"
     return
   fi
@@ -281,14 +292,16 @@ cmd_resume() {
   cwd=$(jq -r '.cwd // empty' <<<"$entry")
   [[ -n $cwd ]] || cwd=$(session_cwd "$file")
   [[ -d $cwd ]] || cwd=$HOME
-  launch "$cwd" "$(jq -r '.tmuxSession // empty' <<<"$entry")" "$(session_name "$file")" "" --session "$sid"
+  launch "$cwd" "$(jq -r '.tmuxSession // empty' <<<"$entry")" "$(session_name "$file")" "" --session "$sid" ${message:+-- "$message"}
 }
 
 new_id() { printf 'h%x%04x\n' "$(date +%s)" "$RANDOM"; }
 
 cmd_fresh() {
-  local file sid name cwd text id machine prompt entry
+  local file sid name cwd text id machine prompt entry message=""
   file=$(session_file "${1:?session required}") || die "no session matches $1"
+  shift
+  if [[ ${1:-} == -- ]]; then shift; message="$*"; fi
   sid=$(sid_of "$file")
   name=$(session_name "$file")
   cwd=$(session_cwd "$file")
@@ -299,6 +312,7 @@ cmd_fresh() {
   machine=$(self_machine)
   prompt="Continue the work of an earlier omo session (${name:-unnamed}, $sid). Its full transcript is at $file: read it when you need more detail than this. That session stays as it is."
   if [[ -n $text ]]; then prompt+=$'\n\nIts latest handoff:\n\n'"$text"; else prompt+=$'\n\nIt left no handoff, so start from the end of the transcript.'; fi
+  [[ -z $message ]] || prompt+=$'\n\n'"$message"
   append_handoff "$(jq -cn --arg id "$id" --argjson now "$(now_ms)" --arg machine "$machine" --arg sid "$sid" --arg name "$name" --arg cwd "$cwd" \
     '{id: $id, at: $now, updatedAt: $now, from: {machine: $machine, sid: $sid, name: $name}, to: {machine: $machine, cwd: $cwd, mode: "fresh"}, task: ("Start fresh from " + (if $name == "" then $sid else $name end)), status: "delivered"}')"
   launch "$cwd" "$(jq -r '.tmuxSession // empty' <<<"$entry")" "fresh ${name:-omo}" "$id" --name "${name:-omo} (fresh)" -- "$prompt"
@@ -397,6 +411,8 @@ cmd_start() {
     cwd=$(tmux display-message -p -t "=$session:" '#{session_path}')
   fi
   cwd=${cwd:-$HOME}
+  # A plan written by hand in Studio can name the folder from ~.
+  [[ $cwd == "~" || $cwd == "~/"* ]] && cwd=$HOME${cwd:1}
   [[ -d $cwd ]] || die "no folder $cwd on $(self_machine)"
   # The window is named after a random city, as owt names workspaces, until the session titles it.
   local city pane
@@ -433,16 +449,26 @@ cmd_hook() {
   printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$context"
 }
 
-# Shows the session in Herdr: only where the Herdr app runs, which is what clicks a board card.
+# Shows the session in Herdr: only where the Herdr app runs, which is what clicks a board card. With --start it starts
+# a new session on a task there instead (a Studio reminder's start plan). A message or task after -- goes with it.
 cmd_open() {
-  local machine=${1:?machine required} sid=${2:?session required} action=resume remote="" pane
-  [[ ${3:-} == --fresh ]] && action=fresh
+  local machine=${1:?machine required} remote="" pane args
+  shift
+  if [[ ${1:-} == --start ]]; then
+    shift
+    args=(start "$@")
+  else
+    local sid=${1:?session required} action=resume
+    shift
+    if [[ ${1:-} == --fresh ]]; then action=fresh; shift; fi
+    args=("$action" "$sid" "$@")
+  fi
   if [[ $machine == "$(self_machine)" ]]; then
-    pane=$("$0" "$action" "$sid") || exit 1
+    pane=$("$0" "${args[@]}") || exit 1
   else
     remote=$(hc machine ls --json | jq -r --arg m "$machine" 'first(.machines[] | select(.state == "connected" and (.name == $m or (.name | startswith($m + "-")))) | .name) // empty')
     [[ -n $remote ]] || die "$machine isn't connected"
-    pane=$(hc exec --on "$remote" --timeout 25 sh -c 'exec "$HOME/.local/bin/omo-sessions" "$@"' omo-sessions "$action" "$sid") || exit 1
+    pane=$(hc exec --on "$remote" --timeout 25 sh -c 'exec "$HOME/.local/bin/omo-sessions" "$@"' omo-sessions "${args[@]}") || exit 1
   fi
   [[ -n $pane ]] || die "no pane for $sid"
   "$HOME/.local/bin/omo-status" show "${remote:+$remote/}$pane" || exit 1
@@ -452,6 +478,37 @@ cmd_open() {
   else
     tmux select-window -t "$pane" \; select-pane -t "$pane"
   fi
+}
+
+# Run by a session that has to wait (a watcher collecting data, a deploy settling, a check due on a date): a Studio
+# reminder whose plan resumes this session on this machine (studio-reminders add --resume), then the session parks,
+# quitting once its turn ends, unless --stay. When the reminder is due its card in Herdr's priority queue resumes it.
+cmd_later() {
+  local file=${PI_SESSION_FILE:-} sid name cwd title="" stay=0 tmux_session="" args=()
+  while (($#)); do
+    case $1 in
+      --in | --at | --on | --prompt | --about | --note) args+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
+      --title) title=${2:?--title needs a value}; shift 2 ;;
+      --stay) stay=1; shift ;;
+      *) die "unknown option $1 (see omo-sessions help)" ;;
+    esac
+  done
+  if [[ ! -r $file && -n ${TMUX_PANE:-} ]]; then file=$(session_file "$TMUX_PANE"); fi
+  if [[ ! -r $file ]]; then
+    printf 'omo-sessions: later runs in the omo session it brings back; for other work use studio-reminders add --start\n' >&2
+    exit 2
+  fi
+  sid=$(sid_of "$file")
+  name=$(session_name "$file")
+  cwd=$(session_cwd "$file")
+  [[ -n ${TMUX_PANE:-} ]] && tmux_session=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}' 2>/dev/null)
+  title=${title:-Resume ${name:-the omo session in ${cwd/#$HOME/\~}}}
+  "$HOME/.local/bin/studio-reminders" add --title "$title" "${args[@]}" --resume "$sid" --machine "$(self_machine)" \
+    ${name:+--name "$name"} ${cwd:+--cwd "$cwd"} ${tmux_session:+--tmux "$tmux_session"} || exit $?
+  ((stay)) && return
+  cmd_file "$sid" --reason "later: $title" --session-file "$file"
+  write_request "$sid" '{"action":"quit"}'
+  echo "parked $sid: it closes when this turn ends, and the reminder brings it back"
 }
 
 # A lock for a job that runs alone: fails while another run holds it. One a killed run left lapses after $2 minutes.
@@ -645,6 +702,7 @@ case $command in
   resume) cmd_resume "$@" ;;
   fresh) cmd_fresh "$@" ;;
   open) cmd_open "$@" ;;
+  later) cmd_later "$@" ;;
   handoff) cmd_handoff "$@" ;;
   start) cmd_start "$@" ;;
   title) cmd_title "$@" ;;

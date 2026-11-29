@@ -1,0 +1,8 @@
+#!/usr/bin/env bun
+// studio-reminders: Studio reminders that bring work back, shown as cards in Herdr's priority queue
+// (mods/priority-queue in the dotfiles' herdr-app config). `studio-reminders` alone prints the commands. The code is
+// in studio-reminders.d/ beside this file; the design is docs/specs/2026-11-29-studio-reminder-sessions-design.md in
+// the dotfiles.
+import { main } from "./studio-reminders.d/main.ts";
+
+process.exit(await main(process.argv.slice(2)));

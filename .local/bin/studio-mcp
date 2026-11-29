@@ -1,0 +1,65 @@
+#!/bin/bash
+# studio-mcp: one call to a Boxmarshall Studio MCP tool, for the commands that read and write Studio from this
+# machine (studio-prds, studio-reminders).
+#
+#   studio-mcp <tool> [<json arguments>]
+#
+# Prints the tool's JSON answer and exits 0, or prints why it couldn't on stderr and exits 1: no key, the key
+# refused, Studio not answering, or the tool's own error (a tool this Studio doesn't have says to deploy it).
+#
+# The key: $STUDIO_KEY; else, on a Mac, the login Keychain item boxmarshall-studio-herdr; else the file
+# ~/.config/boxmarshall-studio/key (mode 600). It is a "Read and drafts" Studio API key, so reminders can be
+# made, moved and ticked off:
+#   security add-generic-password -U -a "$USER" -s boxmarshall-studio-herdr -w '<key>'
+# STUDIO_ORIGIN overrides the address (for a local Studio).
+set -uo pipefail
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH
+export LC_ALL=en_US.UTF-8
+
+tool=${1:-}
+args=${2:-'{}'}
+if [[ -z $tool ]]; then
+  echo "usage: studio-mcp <tool> [<json arguments>]" >&2
+  exit 2
+fi
+origin=${STUDIO_ORIGIN:-https://studio.boxmarshall.com}
+keyfile=${XDG_CONFIG_HOME:-$HOME/.config}/boxmarshall-studio/key
+
+key=${STUDIO_KEY:-}
+if [[ -z $key && $(uname) == Darwin ]]; then key=$(security find-generic-password -s boxmarshall-studio-herdr -w 2>/dev/null); fi
+if [[ -z $key && -r $keyfile ]]; then key=$(tr -d '[:space:]' <"$keyfile"); fi
+if [[ -z $key ]]; then
+  if [[ $(uname) == Darwin ]]; then
+    echo "No Studio key in the Keychain (boxmarshall-studio-herdr). Make a \"Read and drafts\" API key in Studio and add it with: security add-generic-password -U -a \"\$USER\" -s boxmarshall-studio-herdr -w '<key>'" >&2
+  else
+    echo "No Studio key in $keyfile. Put a \"Read and drafts\" Studio API key there, readable only by you (chmod 600)." >&2
+  fi
+  exit 1
+fi
+
+request=$(jq -nc --arg tool "$tool" --argjson args "$args" '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: $tool, arguments: $args}}' 2>/dev/null) || {
+  echo "The arguments for $tool aren't JSON: $args" >&2
+  exit 2
+}
+raw=$(curl -sS --max-time 15 -X POST "$origin/mcp" -H 'accept: application/json, text/event-stream' -H 'content-type: application/json' \
+  -H "authorization: Bearer $key" --data "$request" -w $'\n%{http_code}' 2>&1)
+code=${raw##*$'\n'} raw=${raw%$'\n'*}
+json=$(sed -n 's/^data: //p' <<<"$raw" | tail -n 1)
+[[ -n $json ]] || json=$raw
+if [[ $code == 401 || $code == 403 ]]; then
+  echo "Studio refused the key ($code). Make a new \"Read and drafts\" key and put it where studio-mcp looks for it." >&2
+  exit 1
+elif [[ $code != 200 ]]; then
+  echo "Studio didn't answer (${code:-no response}): $(head -c 200 <<<"$raw")" >&2
+  exit 1
+elif jq -e '.result.isError != true and (.result.content[0].text | fromjson? | type == "object")' <<<"$json" >/dev/null 2>&1; then
+  jq -c '.result.content[0].text | fromjson' <<<"$json"
+  exit 0
+fi
+why=$(jq -r '.result.content[0].text as $t | if $t then (($t | fromjson? | .error.message?) // $t) else (.error.message // empty) end' <<<"$json" 2>/dev/null)
+if [[ $why == *"$tool"* && $why == *[Nn]ot\ found* ]]; then
+  echo "This Studio doesn't have $tool yet: deploy it." >&2
+else
+  echo "Studio couldn't answer $tool: ${why:-$(head -c 200 <<<"$raw")}" >&2
+fi
+exit 1
