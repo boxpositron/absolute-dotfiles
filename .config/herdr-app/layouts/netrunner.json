@@ -450,6 +450,19 @@
                   "headless": true
                 }
               }
+            },
+            {
+              "id": "data-diagram",
+              "type": "block",
+              "size": {
+                "px": 0
+              },
+              "content": {
+                "mod": "diagram",
+                "props": {
+                  "headless": true
+                }
+              }
             }
           ]
         }

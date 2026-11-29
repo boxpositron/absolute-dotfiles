@@ -69,6 +69,7 @@ local_servers
 .config/herdr-app/mods/alfred
 .config/herdr-app/mods/omo-board
 .config/herdr-app/mods/priority-queue
+.config/herdr-app/mods/diagram
 .config/herdr-app/mods/preview
 .config/herdr-app/mods/focus-edge
 .config/herdr-app/mods/tabs-tmux

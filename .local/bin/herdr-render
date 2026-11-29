@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
-// herdr-render: draws what Herdr's preview can't draw itself, with the system WebKit (Bun.WebView),
-// into PNGs the preview shows with image(). Run it with bun: the preview calls
-// `~/.bun/bin/bun ~/.local/bin/herdr-render ...`.
+// herdr-render: draws what Herdr can't draw itself, with the system WebKit (Bun.WebView), into PNGs (and SVGs) that
+// Herdr shows with image(). Run it with bun: Herdr calls `~/.bun/bin/bun ~/.local/bin/herdr-render ...`.
 //
 //   herdr-render html <file> <out-dir> [width]
 //       The page as a browser lays it out, <width> CSS pixels wide (default 1200), in tiles
@@ -11,17 +10,33 @@
 //   herdr-render mermaid <out-dir> <background> <file.mmd>...
 //       Each Mermaid diagram to <out-dir>/<name>.png in the dark theme on <background> (#rrggbb).
 //       Prints JSON [{"file", "w", "h"} or {"error"}], one per diagram, in order.
+//   herdr-render diagram <kind> <source file> <out-dir> <dark | light>
+//       One diagram for herdr-diagram (docs/specs/2026-11-28-herdr-diagram-design.md in the dotfiles) to
+//       <out-dir>/<look>.png, and <look>.svg for mermaid, vega-lite, dot and svg. Kinds: mermaid, ascii, markdown
+//       (prose whose mermaid, dot and vega-lite fences are drawn in place), vega-lite (a Vega-Lite or Vega spec),
+//       dot (Graphviz) and svg. The dark look takes its colours from Herdr's netrunner theme; light is for sharing.
+//       Prints {"png", "svg"?, "w", "h"} in CSS pixels, or {"error"} with exit 1 for a source that can't be drawn.
 //
-// Mermaid comes from the `mermaid` package, which the first diagram installs into
-// ~/.cache/herdr-render (it needs the network once).
+// WebKit screenshots at the screen's scale, so a PNG is twice its CSS size on a Retina Mac. Diagram pages carry a
+// content security policy that blocks scripts and every request, so text in a source can't run or fetch anything;
+// Mermaid runs in a page of its own, and Vega can't load data from anywhere (it must be inline). The packages come
+// from npm into ~/.cache/herdr-render the first time a kind needs them (the network, once): mermaid, vega and
+// vega-lite, and @viz-js/viz (Graphviz as WebAssembly).
 
-import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 
 const TILE = 2000;
 const MAX_TILES = 15;
-const cache = join(process.env.HOME ?? "/tmp", ".cache/herdr-render");
-const mermaidJs = join(cache, "node_modules/mermaid/dist/mermaid.min.js");
+// The widest and tallest diagram, in CSS pixels: WebKit draws at most 16384 device pixels.
+const MAX_SIDE = 8000;
+const home = process.env.HOME ?? "/tmp";
+const cache = join(home, ".cache/herdr-render");
+const appHome = process.env.HERDR_APP_HOME ?? join(home, ".config/herdr-app");
+const SANS = `-apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif`;
+
+// A source that can't be drawn, said to whoever drew it.
+class Problem extends Error {}
 
 // Two frames, so what was just laid out is painted before the screenshot.
 const settle = (view) => view.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
@@ -52,72 +67,369 @@ async function html(file, outDir, width) {
   }
 }
 
-async function ensureMermaid() {
-  if (existsSync(mermaidJs)) return;
+// Installs packages ("name" or "name@range") into the cache unless they are there.
+async function ensure(...specs) {
+  const missing = specs.filter((s) => !existsSync(join(cache, "node_modules", s.replace(/(?!^)@.*$/, ""), "package.json")));
+  if (!missing.length) return;
   mkdirSync(cache, { recursive: true });
   if (!existsSync(join(cache, "package.json"))) writeFileSync(join(cache, "package.json"), '{ "name": "herdr-render-cache", "private": true }\n');
-  const p = Bun.spawn([process.execPath, "add", "mermaid@11"], { cwd: cache, stdout: "ignore", stderr: "pipe" });
+  const p = Bun.spawn([process.execPath, "add", ...missing], { cwd: cache, env: process.env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
   const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
-  if (code !== 0 || !existsSync(mermaidJs)) throw new Error(`could not install mermaid: ${err.trim().split("\n").pop()}`);
+  if (code !== 0) throw new Error(`could not install ${missing.join(", ")}: ${err.trim().split("\n").pop()}`);
 }
+const load = (name) => import(Bun.resolveSync(name, cache));
 
-async function mermaid(outDir, background, files) {
-  mkdirSync(outDir, { recursive: true });
-  await ensureMermaid();
-  const bg = /^#[0-9a-f]{3,8}$/i.test(background) ? background : "#0a0a14";
+// Each Mermaid source drawn to an SVG at its natural size, in a page that runs Mermaid: [{svg, w, h} | {error}].
+// config goes to mermaid.initialize.
+async function mermaidSvgs(codes, config) {
+  await ensure("mermaid@11");
   const page = join(cache, "mermaid.html");
   writeFileSync(page, `<!doctype html><html><head><meta charset="utf-8">
-<style>html,body{margin:0;padding:0;background:${bg}}#out{display:inline-block;padding:16px}</style>
 <script src="node_modules/mermaid/dist/mermaid.min.js"></script></head><body><div id="out"></div></body></html>\n`);
   const view = new Bun.WebView({ width: 2000, height: 2000 });
-  const results = [];
   try {
     await view.navigate(`file://${encodeURI(page)}`);
-    await view.evaluate(`mermaid.initialize({ startOnLoad: false, theme: "dark", themeVariables: { background: ${JSON.stringify(bg)} }, securityLevel: "strict" }), true`);
-    for (const [i, file] of files.entries()) {
-      const code = readFileSync(file, "utf8");
+    await view.evaluate(`mermaid.initialize(${JSON.stringify({ startOnLoad: false, securityLevel: "strict", ...config })}), true`);
+    const results = [];
+    for (const [i, code] of codes.entries()) {
       // Drawn at its natural size: Mermaid caps an SVG at 100% of its container otherwise.
-      const size = await view.evaluate(`(async () => {
+      results.push(await view.evaluate(`(async () => {
         const out = document.getElementById("out");
         try {
           const { svg } = await mermaid.render("d${i}", ${JSON.stringify(code)});
           out.innerHTML = svg;
-          const el = out.querySelector("svg"), vb = el.viewBox.baseVal;
-          el.setAttribute("width", Math.ceil(vb.width));
-          el.setAttribute("height", Math.ceil(vb.height));
+          const el = out.querySelector("svg"), vb = el.viewBox.baseVal, w = Math.ceil(vb.width), h = Math.ceil(vb.height);
+          el.setAttribute("width", w);
+          el.setAttribute("height", h);
           el.style.maxWidth = "none";
-          const r = out.getBoundingClientRect();
-          return { w: Math.ceil(r.width), h: Math.ceil(r.height) };
+          const s = el.outerHTML;
+          out.innerHTML = "";
+          return { svg: s, w, h };
         } catch (e) {
           out.innerHTML = "";
-          return { error: String(e && e.message || e).split("\\n")[0] };
+          return { error: String(e && e.message || e) };
         }
-      })()`);
-      if (size.error) { results.push({ error: size.error }); continue; }
-      await view.resize(Math.min(16384, size.w), Math.min(16384, size.h));
-      await settle(view);
-      const out = join(outDir, `${basename(file).replace(/\.[^.]*$/, "")}.png`);
-      writeFileSync(out, await view.screenshot({ encoding: "buffer" }));
-      results.push({ file: out, w: size.w, h: size.h });
-      await view.resize(2000, 2000);
+      })()`));
     }
+    return results;
   } finally {
     view.close();
   }
+}
+
+// One WebKit view that draws pages to PNGs at their natural size, measured on #out: {w, h} in CSS pixels.
+function shooter() {
+  let view = null;
+  return {
+    async shoot(page, png, width) {
+      view ??= new Bun.WebView({ width, height: 1000 });
+      await view.resize(width, 1000);
+      const file = `${png}.html`;
+      writeFileSync(file, page);
+      try {
+        await view.navigate(`file://${encodeURI(file)}`);
+        await settle(view);
+        const size = await view.evaluate(`(() => { const b = document.getElementById("out").getBoundingClientRect(); return { w: Math.ceil(b.width), h: Math.ceil(b.height) }; })()`);
+        if (size.w > MAX_SIDE || size.h > MAX_SIDE) throw new Problem(`the picture is ${size.w} by ${size.h} px, and ${MAX_SIDE} is the most either way: split it`);
+        await view.resize(size.w, size.h);
+        await settle(view);
+        writeFileSync(png, await view.screenshot({ encoding: "buffer" }));
+        return size;
+      } finally {
+        rmSync(file, { force: true });
+      }
+    },
+    close() {
+      view?.close();
+    },
+  };
+}
+
+// A page holding one picture (or an article) in #out, with no scripts and no requests.
+const page = (bg, body, { pad = 24, width = null, css = "" } = {}) => `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<style>
+html,body{margin:0;padding:0;background:${bg};font-family:${SANS};-webkit-font-smoothing:antialiased}
+#out{display:inline-block;padding:${pad}px;${width ? `width:${width}px;box-sizing:border-box;` : ""}}
+#out>svg{display:block}
+${css}
+</style></head><body><div id="out">${body}</div></body></html>\n`;
+
+async function mermaid(outDir, background, files) {
+  mkdirSync(outDir, { recursive: true });
+  const bg = /^#[0-9a-f]{3,8}$/i.test(background) ? background : "#0a0a14";
+  const svgs = await mermaidSvgs(files.map((f) => readFileSync(f, "utf8")), { theme: "dark", themeVariables: { background: bg } });
+  const shot = shooter(), results = [];
+  try {
+    for (const [i, file] of files.entries()) {
+      if (svgs[i].error) { results.push({ error: svgs[i].error.split("\n")[0] }); continue; }
+      const out = join(outDir, `${basename(file).replace(/\.[^.]*$/, "")}.png`);
+      const size = await shot.shoot(page(bg, svgs[i].svg, { pad: 16 }), out, MAX_SIDE);
+      results.push({ file: out, w: size.w, h: size.h });
+    }
+  } finally {
+    shot.close();
+  }
   return results;
+}
+
+// The looks: the roles every kind is coloured from. series is the chart colours, in order.
+const LIGHT = {
+  name: "light", dark: false, bg: "#ffffff", fg: "#1b1d33", muted: "#4a4f6e", dim: "#8a8fae", border: "#d5d8e6", card: "#f4f5fa",
+  node: "#eef1fb", accent: "#d6195b", series: ["#2563eb", "#db2777", "#d97706", "#059669", "#7c3aed", "#0891b2", "#dc2626", "#4b5563"],
+};
+
+// The dark look: Herdr's netrunner theme without alpha, or its colours as they were when the theme can't be read.
+function darkLook() {
+  let t = {};
+  try { t = JSON.parse(readFileSync(join(appHome, "themes/netrunner.json"), "utf8")); } catch {}
+  const c = t.colors ?? {}, a = t.ansi ?? [];
+  const at = (v, d) => (typeof v === "string" && /^#[0-9a-f]{6}/i.test(v) ? v.slice(0, 7) : d);
+  return {
+    name: "dark", dark: true, bg: at(t.background, "#0a0a14"), fg: at(t.foreground, "#d6e4ff"), muted: at(a[7], "#bfc7e0"), dim: at(a[8], "#585e8c"),
+    border: at(c.border, "#2b2350"), card: at(c.chrome, "#0c0a18"), node: at(c.hover, "#1a1238"), accent: at(c.accent, "#ff2a6d"),
+    series: [at(c.working, "#00f0ff"), at(c.accent, "#ff2a6d"), at(c.blocked, "#fcee0a"), at(c.done, "#3df5a7"), at(a[4], "#4f8cff"),
+      at(a[5], "#c74ded"), at(a[9], "#ff6b8b"), at(a[10], "#7dffc4")],
+  };
+}
+
+// The terminal font from Herdr's settings, for ASCII and code.
+function mono() {
+  let font = null;
+  try { font = JSON.parse(readFileSync(join(appHome, "settings.json"), "utf8")).font_family; } catch {}
+  return `${font ? `"${font}", ` : ""}"JetBrains Mono", Menlo, monospace`;
+}
+
+function mermaidConfig(L) {
+  const s = L.series, ink = L.dark ? L.bg : "#ffffff";
+  const each = (prefix, from, value) => Object.fromEntries(s.map((c, i) => [`${prefix}${i + from}`, value ?? c]));
+  return {
+    theme: "base",
+    fontFamily: SANS,
+    themeVariables: {
+      darkMode: L.dark, background: L.bg, fontFamily: SANS, fontSize: "15px",
+      primaryColor: L.node, primaryTextColor: L.fg, primaryBorderColor: s[0], lineColor: L.muted,
+      secondaryColor: L.card, secondaryTextColor: L.fg, secondaryBorderColor: s[1],
+      tertiaryColor: L.card, tertiaryTextColor: L.fg, tertiaryBorderColor: L.border,
+      mainBkg: L.node, nodeBorder: s[0], nodeTextColor: L.fg, textColor: L.fg, titleColor: L.fg,
+      clusterBkg: L.card, clusterBorder: L.border, edgeLabelBackground: L.bg,
+      noteBkgColor: L.card, noteTextColor: L.fg, noteBorderColor: s[2],
+      actorBkg: L.node, actorBorder: s[0], actorTextColor: L.fg, actorLineColor: L.dim, signalColor: L.muted, signalTextColor: L.fg,
+      labelBoxBkgColor: L.card, labelBoxBorderColor: L.border, labelTextColor: L.fg, loopTextColor: L.fg,
+      activationBkgColor: L.card, activationBorderColor: s[0], sequenceNumberColor: ink,
+      pieStrokeColor: L.bg, pieOuterStrokeColor: L.border, pieTitleTextColor: L.fg, pieSectionTextColor: ink, pieLegendTextColor: L.fg,
+      ...each("pie", 1), ...each("cScale", 0), ...each("cScaleLabel", 0, ink), ...each("git", 0),
+      xyChart: {
+        backgroundColor: L.bg, titleColor: L.fg, xAxisLabelColor: L.muted, xAxisTitleColor: L.fg, xAxisTickColor: L.border, xAxisLineColor: L.border,
+        yAxisLabelColor: L.muted, yAxisTitleColor: L.fg, yAxisTickColor: L.border, yAxisLineColor: L.border, plotColorPalette: s.join(","),
+      },
+    },
+  };
+}
+
+const vegaConfig = (L) => ({
+  background: L.bg, padding: 16, font: SANS,
+  view: { stroke: null, continuousWidth: 560, continuousHeight: 300, discreteWidth: 560 },
+  axisXDiscrete: { labelAngle: 0 },
+  title: { color: L.fg, subtitleColor: L.muted, fontSize: 16, fontWeight: 600, anchor: "start", offset: 12 },
+  axis: { labelColor: L.muted, titleColor: L.fg, domainColor: L.border, tickColor: L.border, gridColor: L.border, labelFontSize: 12, titleFontSize: 13, titleFontWeight: 500 },
+  legend: { labelColor: L.muted, titleColor: L.fg, labelFontSize: 12, titleFontSize: 12 },
+  header: { labelColor: L.muted, titleColor: L.fg },
+  range: { category: L.series },
+  mark: { color: L.series[0] }, bar: { color: L.series[0] }, line: { color: L.series[0], strokeWidth: 2 }, point: { color: L.series[0] },
+  area: { color: L.series[0], opacity: 0.7 }, text: { color: L.fg }, rule: { color: L.muted },
+});
+
+// A Vega-Lite spec (or a Vega one, when its $schema names Vega) drawn to SVG. Data must be inline.
+async function vegaSvg(source, L) {
+  await ensure("vega", "vega-lite");
+  const [vega, vl] = await Promise.all([load("vega"), load("vega-lite")]);
+  let spec;
+  try { spec = JSON.parse(source); } catch (e) { throw new Problem(`the spec isn't JSON: ${e.message}`); }
+  const lite = !/\/vega\/v\d/.test(spec?.$schema ?? "");
+  const config = vegaConfig(L);
+  let compiled;
+  try { compiled = lite ? vl.compile(spec, { config }).spec : spec; } catch (e) { throw new Problem(e.message); }
+  // Vega only logs a failed load and draws an empty chart, so data from elsewhere is refused here.
+  const fetched = (compiled.data ?? []).find((d) => d.url);
+  if (fetched) throw new Problem(`can't load ${fetched.url}: put the data in the spec (data.values)`);
+  let runtime;
+  try { runtime = lite ? vega.parse(compiled) : vega.parse(compiled, config); } catch (e) { throw new Problem(e.message); }
+  const loader = vega.loader(), refuse = async (uri) => { throw new Problem(`can't load ${uri}: put the data in the spec (data.values)`); };
+  loader.load = refuse;
+  loader.sanitize = refuse;
+  const view = new vega.View(runtime, { renderer: "none", loader, logLevel: vega.Error });
+  try {
+    return await view.toSVG();
+  } catch (e) {
+    throw e instanceof Problem ? e : new Problem(e.message);
+  } finally {
+    view.finalize();
+  }
+}
+
+// A Graphviz graph drawn to SVG, with the look's colours as defaults the source can override.
+async function dotSvg(source, L) {
+  await ensure("@viz-js/viz");
+  const viz = await (await load("@viz-js/viz")).instance();
+  // Graphviz knows Helvetica's widths, so labels fit their boxes.
+  const font = "Helvetica";
+  const r = viz.render(source, {
+    format: "svg",
+    graphAttributes: { bgcolor: L.bg, fontname: font, fontcolor: L.fg, pad: "0.3" },
+    nodeAttributes: { fontname: font, fontcolor: L.fg, color: L.series[0], fillcolor: L.node, style: "filled" },
+    edgeAttributes: { fontname: font, fontcolor: L.muted, color: L.muted },
+  });
+  if (r.status !== "success") throw new Problem(r.errors.map((e) => e.message.trim()).join("; ") || "Graphviz couldn't draw it");
+  return r.output;
+}
+
+// An SVG without scripts, event handlers, outside references or an XML prologue, its root sized from its viewBox
+// when it has no width or height.
+function cleanSvg(text) {
+  let root = true;
+  const out = new HTMLRewriter()
+    .on("script", { element: (el) => el.remove() })
+    .on("*", {
+      element(el) {
+        for (const [name, value] of [...el.attributes]) {
+          if (/^on/i.test(name) || (/(^|:)href$/i.test(name) && !/^\s*(#|data:image\/)/i.test(value))) el.removeAttribute(name);
+        }
+        if (root && el.tagName.toLowerCase() === "svg") {
+          root = false;
+          const box = (el.getAttribute("viewBox") ?? el.getAttribute("viewbox") ?? "").trim().split(/[\s,]+/).map(Number);
+          if (box.length === 4 && box.every(Number.isFinite)) {
+            if (!el.hasAttribute("width")) el.setAttribute("width", String(Math.ceil(box[2])));
+            if (!el.hasAttribute("height")) el.setAttribute("height", String(Math.ceil(box[3])));
+          }
+        }
+      },
+    })
+    .transform(text.replace(/<\?xml[^>]*>|<!DOCTYPE[^>]*>|<!--[\s\S]*?-->/gi, ""));
+  if (root) throw new Problem("there's no <svg> element");
+  return out.trim();
+}
+
+// The SVG as a file of its own: the look's background on it, so it reads on any viewer.
+const standalone = (svg, L) => svg.replace(/<svg\b([^>]*)>/i, (tag, attrs) => (/\sstyle="/i.test(attrs)
+  ? tag.replace(/\sstyle="/i, ` style="background-color:${L.bg};`)
+  : `<svg${attrs} style="background-color:${L.bg}">`));
+
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const trimText = (s) => s.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+
+// Fences a Markdown explainer draws in place, by their language.
+const FENCED = { mermaid: "mermaid", dot: "dot", graphviz: "dot", "vega-lite": "vega-lite", vegalite: "vega-lite", vega: "vega-lite" };
+
+// A Markdown explainer as an article: its mermaid, dot and vega-lite fences drawn as SVG in place, ascii and text
+// fences kept as drawn.
+async function markdownBody(source, L) {
+  const lines = source.split("\n"), keep = [], drawn = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^ {0,3}(`{3,}|~{3,})\s*([^\s`{]*)/);
+    if (!m) { keep.push(lines[i]); continue; }
+    const close = new RegExp(`^ {0,3}${m[1][0] === "`" ? "`" : "~"}{${m[1].length},}\\s*$`), body = [];
+    let j = i + 1;
+    while (j < lines.length && !close.test(lines[j])) body.push(lines[j++]);
+    const kind = FENCED[m[2].toLowerCase()];
+    if (kind) {
+      keep.push("", `<div data-hd="${drawn.length}"></div>`, "");
+      drawn.push({ kind, code: body.join("\n"), line: i + 1 });
+    } else {
+      keep.push(...lines.slice(i, j + 1));
+    }
+    i = j;
+  }
+  const mm = drawn.filter((d) => d.kind === "mermaid");
+  const mmSvgs = mm.length ? await mermaidSvgs(mm.map((d) => d.code), mermaidConfig(L)) : [];
+  const svgs = [];
+  for (const d of drawn) {
+    let svg;
+    try {
+      if (d.kind === "mermaid") {
+        const r = mmSvgs[mm.indexOf(d)];
+        if (r.error) throw new Problem(r.error);
+        svg = r.svg;
+      } else {
+        svg = d.kind === "dot" ? await dotSvg(d.code, L) : await vegaSvg(d.code, L);
+      }
+    } catch (e) {
+      throw new Problem(`the ${d.kind} block at line ${d.line}: ${e.message}`);
+    }
+    svgs.push(cleanSvg(svg));
+  }
+  const body = Bun.markdown.html(keep.join("\n")).replace(/<div data-hd="(\d+)"><\/div>/g, (_, n) => `<figure class="hd">${svgs[n]}</figure>`);
+  return `<article>${body}</article>`;
+}
+
+// Ligatures off in monospace text, so ASCII art keeps its dashes and arrows as typed.
+const styles = (L, font) => `
+pre.ascii,article code{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0}
+pre.ascii{margin:0;font-family:${font};font-size:14px;line-height:1.2;color:${L.fg};white-space:pre;tab-size:4}
+article{color:${L.fg};font-size:15px;line-height:1.6}
+article>:first-child{margin-top:0}article>:last-child{margin-bottom:0}
+article h1,article h2,article h3,article h4{line-height:1.25;margin:1.4em 0 .5em;font-weight:650}
+article h1{font-size:26px}article h2{font-size:21px;padding-bottom:.25em;border-bottom:1px solid ${L.border}}article h3{font-size:17px}
+article p,article ul,article ol,article table,article blockquote,article pre{margin:0 0 1em}
+article a{color:${L.series[0]};text-decoration:none}
+article code{font-family:${font};font-size:.88em;background:${L.card};border:1px solid ${L.border};border-radius:4px;padding:.1em .35em}
+article pre{background:${L.card};border:1px solid ${L.border};border-radius:6px;padding:12px 14px;white-space:pre-wrap}
+article pre code{background:none;border:0;padding:0;font-size:13px;line-height:1.5}
+article pre:has(>code.language-ascii),article pre:has(>code.language-text){white-space:pre;background:none}
+article blockquote{margin-left:0;padding:.1em 1em;border-left:3px solid ${L.dim};color:${L.muted}}
+article table{border-collapse:collapse}article th,article td{border:1px solid ${L.border};padding:6px 10px;text-align:left}article th{background:${L.card}}
+article hr{border:0;border-top:1px solid ${L.border};margin:1.5em 0}
+article li{margin:.2em 0}article ::marker{color:${L.dim}}
+figure.hd{margin:1.2em 0;text-align:center}figure.hd svg{max-width:100%;height:auto;display:inline-block}
+`;
+
+async function diagram(kind, file, outDir, lookName) {
+  const L = lookName === "light" ? LIGHT : darkLook();
+  const source = readFileSync(file, "utf8");
+  mkdirSync(outDir, { recursive: true });
+  let body, svg = null, width = null;
+  if (kind === "mermaid") {
+    const [r] = await mermaidSvgs([source], mermaidConfig(L));
+    if (r.error) throw new Problem(r.error);
+    svg = cleanSvg(r.svg);
+  } else if (kind === "vega-lite") svg = cleanSvg(await vegaSvg(source, L));
+  else if (kind === "dot") svg = cleanSvg(await dotSvg(source, L));
+  else if (kind === "svg") svg = cleanSvg(source);
+  else if (kind === "ascii") body = `<pre class="ascii">${esc(trimText(source))}</pre>`;
+  else if (kind === "markdown") { body = await markdownBody(source, L); width = 900; }
+  else throw new Problem(`unknown kind "${kind}": mermaid, ascii, markdown, vega-lite, dot or svg`);
+  const png = join(outDir, `${L.name}.png`), shot = shooter();
+  let size;
+  try {
+    size = await shot.shoot(page(L.bg, body ?? svg, { width, css: styles(L, mono()) }), png, width ?? MAX_SIDE);
+  } finally {
+    shot.close();
+  }
+  const result = { png, w: size.w, h: size.h };
+  if (svg) {
+    result.svg = join(outDir, `${L.name}.svg`);
+    writeFileSync(result.svg, standalone(svg, L));
+  }
+  return result;
 }
 
 const [what, ...args] = process.argv.slice(2);
 try {
   let result;
   if (what === "html" && args.length >= 2) result = await html(args[0], args[1], Math.max(320, Math.min(2400, Number(args[2]) || 1200)));
-  else if (what === "mermaid" && args.length >= 3) result = await mermaid(args[0], args[1], args.slice(2));
+  else if (what === "mermaid" && args.length >= 3) result = await mermaid(resolve(args[0]), args[1], args.slice(2));
+  else if (what === "diagram" && args.length >= 3) result = await diagram(args[0], args[1], resolve(args[2]), args[3] ?? "dark");
   else {
-    console.error("usage: herdr-render html <file> <out-dir> [width] | mermaid <out-dir> <background> <file.mmd>...");
+    console.error("usage: herdr-render html <file> <out-dir> [width] | mermaid <out-dir> <background> <file.mmd>...\n"
+      + "       | diagram <kind> <source file> <out-dir> <dark | light>");
     process.exit(2);
   }
   console.log(JSON.stringify(result));
 } catch (e) {
-  console.error(`herdr-render: ${e?.message ?? e}`);
+  if (e instanceof Problem) {
+    console.log(JSON.stringify({ error: e.message.trim().split("\n").slice(0, 6).join("\n") }));
+  } else {
+    console.error(`herdr-render: ${e?.message ?? e}`);
+  }
   process.exit(1);
 }

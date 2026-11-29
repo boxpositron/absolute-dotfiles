@@ -612,12 +612,14 @@ at() {
 # list tick has a time other than the one it is given ($1), looking every quarter second, then prints
 # "change <time>"; after 15 s with no change, "beat <time>". hc passes output on only once a command
 # ends, so `follow` holds one wait open at a time rather than a stream.
-# The time is "<list tick>|<tabs tick>": the tabs tick is touched by that machine's tab mode hooks (tabs_request).
+# The time is "<list tick>|<tabs tick>|<diagram tick>": the tabs tick is touched by that machine's tab mode hooks
+# (tabs_request), the diagram tick by herdr-diagram there when it queues a diagram for the Mac to draw.
 follow_wait='
 tick="${XDG_STATE_HOME:-$HOME/.local/state}/omo-status/list/tick"
 tabs="${XDG_STATE_HOME:-$HOME/.local/state}/omo-status/tabs/tick"
+diagrams="${XDG_STATE_HOME:-$HOME/.local/state}/herdr-diagram/tick"
 stamp() { stat -c %y "$1" 2>/dev/null || stat -f %Fm "$1" 2>/dev/null || echo none; }
-both() { echo "$(stamp "$tick")|$(stamp "$tabs")"; }
+both() { echo "$(stamp "$tick")|$(stamp "$tabs")|$(stamp "$diagrams")"; }
 i=0 now=$(both)
 while [ "$now" = "$1" ] && [ $i -lt 60 ]; do sleep 0.25; i=$((i + 1)); now=$(both); done
 if [ "$now" = "$1" ]; then echo "beat $now"; else echo "change $now"; fi'
@@ -625,16 +627,22 @@ if [ "$now" = "$1" ]; then echo "beat $now"; else echo "change $now"; fi'
 # `follow` for one machine: asks it to wait for its next change, touches remote_dir's tick at each answer
 # (a change, or the beat that shows the link is up), and asks again. A machine that doesn't answer is asked
 # again after 2 s, backing off to every 30 s, until it is no longer connected. When the machine's tabs tick moved, its
-# tab mode hooks noted sessions whose Herdr tabs need setting right, which tabs-pending does here.
+# tab mode hooks noted sessions whose Herdr tabs need setting right, which tabs-pending does here; when its diagram
+# tick moved (or at its first answer), herdr-diagram fetch draws what its agents queued and writes the renders back.
 follow_machine() {
-  local machine=$1 stamp="" reply pause=2 up=1 tabs=""
+  local machine=$1 stamp="" reply pause=2 up=1 tabs="" diagrams="" t d
   while :; do
     if reply=$(hc exec --on "$machine" --timeout 30 sh -c "$follow_wait" follow "$stamp" 2>/dev/null) &&
       [[ $reply == "change "* || $reply == "beat "* ]]; then
       stamp=${reply#* } pause=2
-      if [[ $stamp == *"|"* && ${stamp##*|} != "$tabs" ]]; then
-        tabs=${stamp##*|}
+      IFS='|' read -r _ t d <<<"$stamp"
+      if [[ -n $t && $t != "$tabs" ]]; then
+        tabs=$t
         "$0" tabs-pending "$machine" >/dev/null 2>&1 &
+      fi
+      if [[ -n $d && $d != "$diagrams" ]]; then
+        diagrams=$d
+        "$HOME/.bun/bin/bun" "$HOME/.local/bin/herdr-diagram" fetch "$machine" &
       fi
       [[ -n $up ]] || echo "$(date '+%F %T') $machine answers again"
       up=1

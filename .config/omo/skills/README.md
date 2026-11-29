@@ -20,6 +20,7 @@ OpenCode-era evaluation notes and rollback steps are in git history at
 | `frontend-workflow` | local | - | - |
 | `sound-design` | local | - | - |
 | `pr-review` | local | - | - |
+| `diagram` | local | - | - |
 
 The ten marketing skills are `product-marketing`, `copywriting`, `copy-editing`,
 `emails`, `cold-email`, `content-strategy`, `seo-audit`, `ai-seo`, `launch` and

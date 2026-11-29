@@ -1,0 +1,7 @@
+#!/usr/bin/env bun
+// herdr-diagram: diagrams agents draw to explain things, shown in Herdr's diagram popup (mods/diagram in the dotfiles'
+// herdr-app config) and kept as PNG and SVG to share. `herdr-diagram` alone prints the commands. The code is in
+// herdr-diagram.d/ beside this file; the design is docs/specs/2026-11-28-herdr-diagram-design.md in the dotfiles.
+import { main } from "./herdr-diagram.d/main.ts";
+
+await main(process.argv.slice(2));
