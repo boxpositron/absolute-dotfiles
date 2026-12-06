@@ -1222,13 +1222,15 @@ export default class PriorityQueue extends View {
     this.wantDiagrams(items, cx);
     const now = Date.now();
     const held = items.filter((it) => group(it) === 1).length, pins = items.filter((it) => group(it) === 2).length;
-    const needs = items.filter((it) => group(it) === 0 && KINDS[it.kind].rank === 2).length, finished = items.length - needs - held - pins;
+    // Live grants are standing allowances, not finished work, so they get a count of their own.
+    const grants = items.filter((it) => group(it) === 0 && it.kind === "grant").length;
+    const needs = items.filter((it) => group(it) === 0 && KINDS[it.kind].rank === 2).length, finished = items.length - needs - held - pins - grants;
     // The column redraws each second while a card counts down, and the soonest countdown goes on the line under the title.
     const clocks = items.map((it) => this.countdownFor(it)).filter(Boolean);
     this.ticking = clocks.length > 0;
     const next = clocks.filter((c) => c.to > now).sort((a, b) => a.to - b.to)[0];
     const count = [needs ? `${needs} need${needs === 1 ? "s" : ""} you` : null,
-      next ? `${FUSE[next.then].label.toLowerCase()} ${clock(next.to - now)}` : null, finished ? `${finished} finished` : null, held ? `${held} answered` : null,
+      next ? `${FUSE[next.then].label.toLowerCase()} ${clock(next.to - now)}` : null, finished ? `${finished} finished` : null, grants ? `${grants} allowed` : null, held ? `${held} answered` : null,
       pins ? `${pins} pinned` : null].filter(Boolean).join(" \u00b7 ");
     return v_flex().id("priority-queue").size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden().bg(t.background).border_1()
       .border_color(needs ? t.accent + "99" : this.hud ? t.accent + "4d" : t.border).text_size(13).text_color(t.foreground)
