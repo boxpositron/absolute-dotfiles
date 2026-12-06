@@ -1516,7 +1516,7 @@ case ${1:-} in
     for ((tries = 0; tries < 30; tries++)); do
       layout=$(herdr-app ls 2>/dev/null)
       jq -e '.spaces' <<<"$layout" >/dev/null 2>&1 && break
-      pgrep -xq Herdr || exit 0
+      pgrep -x Herdr >/dev/null || exit 0
       sleep 1
     done
     jq -e '.spaces' <<<"$layout" >/dev/null 2>&1 || exit 0
