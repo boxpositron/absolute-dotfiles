@@ -86,7 +86,7 @@ omo-sessions: closed sessions, and work passed between sessions
   install                      Install the login job: a launchd agent on a Mac, a systemd user unit on Linux
 
 A session is an id, an id prefix or a tmux target. Machines are agent-state's names, such as mac.
-Called by other tools: file, unfile, taken, deliver, release, snapshot.
+Called by other tools: file, unfile, taken, deliver, release, late, snapshot.
 EOF
 }
 
@@ -633,7 +633,7 @@ wait_for_move() {
 }
 
 cancel_move() {
-  local id=$1 latest status
+  local id=$1 latest status i
   latest=$(latest_handoff "$id")
   [[ -n $latest ]] || die "no move $id on this machine"
   IFS=$'\x1f' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$latest")")"
@@ -641,7 +641,32 @@ cancel_move() {
   [[ $status == queued || $status == sent ]] || die "move $id is $status; only a queued or sent move can be cancelled"
   # No detail: a cancelled move with one is a move that timed out, which Herdr's queue shows as failed.
   update_handoff "$latest" '.status = "cancelled" | del(.detail)'
+  # The target may have started the session before the cancel reached agent-state. A running session isn't stopped by
+  # a record, so agent-state keeps the start and this says so; one confirmed later is told through `late`.
+  for ((i = 0; i < 10; i++)); do
+    sleep 2
+    IFS=$'\x1f' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$latest")")"
+    case $status in
+      cancelled) break ;;
+      delivered | taken) die "too late: $(jq -r .to.machine <<<"$latest") had already started the session for move $id, and it carries on the work there. Two sessions now hold this work: ask David which one continues" ;;
+    esac
+  done
   echo "cancelled move $id"
+}
+
+# The collector's call when one of this machine's moves was cancelled too late: its target had already started the
+# session, which carries on the work there (agent-state's late list). The source session is told, once.
+cmd_late() {
+  local record=${1:?handoff record required} id sid to taker text
+  id=$(jq -r .id <<<"$record") || die "not a handoff record"
+  [[ -z $(latest_handoff "$id" | jq -r '.lateCancel.toldAt // empty') ]] || return 0
+  sid=$(jq -r '.from.sid // empty' <<<"$record")
+  to=$(jq -r .to.machine <<<"$record")
+  taker=$(jq -r '.takenBy.sid // empty' <<<"$record")
+  append_handoff "$(jq -c --argjson now "$(now_ms)" '.lateCancel.toldAt = $now | .updatedAt = $now' <<<"$record")"
+  if [[ -z $sid ]] || ! is_live "$sid"; then return 0; fi
+  text="Your cancel of move $id came too late: $to had already started the session${taker:+ ${taker:0:8}}, which carries on this work there. Two sessions now hold the same work. Don't merge, release or post anything until David says which one continues. To leave the work to the one on $to, park this session with \`omo-sessions file $sid --reason \"moved to $to\"\`."
+  write_request "$sid" "$(jq -cn --arg text "$text" '{action: "message", text: $text}')"
 }
 
 # Moves a session's work to another machine. A live session is asked to move itself, since it writes the handoff its
@@ -1116,6 +1141,7 @@ case $command in
   handoff) cmd_handoff "$@" ;;
   move) cmd_move "$@" ;;
   release) cmd_release "$@" ;;
+  late) cmd_late "$@" ;;
   start) cmd_start "$@" ;;
   title) cmd_title "$@" ;;
   hook) cmd_hook ;;
