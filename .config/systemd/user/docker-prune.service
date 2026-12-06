@@ -1,0 +1,13 @@
+# Weekly Docker cleanup on a server running rootless Docker: removes stopped containers, dangling
+# images, unused networks and build cache that have gone unused for a week. Volumes are kept.
+# setup-linux.sh links this unit and its timer and enables the timer.
+[Unit]
+Description=Remove Docker containers, images, networks and build cache unused for a week
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=DOCKER_HOST=unix://%t/docker.sock
+ExecStart=/usr/bin/docker system prune --force --filter until=168h
+ExecStart=/usr/bin/docker builder prune --force --filter until=168h
+TimeoutStartSec=1h

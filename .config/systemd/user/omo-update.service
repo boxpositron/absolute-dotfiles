@@ -1,0 +1,10 @@
+# Keeps omo current on a server. setup-linux.sh links this unit and its timer and enables the timer.
+[Unit]
+Description=Update omo to the newest release on its channel
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.bun/bin/omo update
+TimeoutStartSec=15min

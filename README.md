@@ -24,7 +24,8 @@ These are personal settings. Read what a script does before you run it, and fork
 | Path | What it is |
 |------|------------|
 | `setup-mac.sh` | Sets up a Mac from scratch, or fills in whatever is missing (see [Install](#install)) |
-| `link-ai-configs.sh` | Links the AI tools' configs into place; `setup-mac.sh` runs it |
+| `setup-linux.sh` | Sets up an Ubuntu server the same way (see [Servers](#servers)) |
+| `link-ai-configs.sh` | Links the AI tools' configs into place; `setup-mac.sh` and `setup-linux.sh` run it |
 | `Brewfile`, `Brewfile.apps` | Homebrew: CLI tools, fonts and terminals; GUI and App Store apps |
 | `.zshrc` | Zsh (see [Shell and tools](#shell-and-tools)) |
 | `.tmux.conf` | tmux on the Mac |
@@ -335,6 +336,27 @@ Scripts live in `.local/bin/`. The `links` step of `setup-mac.sh` links each exe
   - A failed update keeps the previous copy and marks the run failed (`journalctl --user -u skills-update`).
 
 ## Servers
+
+`setup-linux.sh` sets up an Ubuntu server (24.04 or newer) the way `setup-mac.sh` sets up a Mac. Clone this repository to `~/dotfiles` on the server, then run it as the user who works there, with passwordless sudo:
+
+```bash
+./setup-linux.sh --dry-run   # what would change
+./setup-linux.sh             # every step; name steps to run only those
+```
+
+| Step | What it does |
+|------|--------------|
+| `packages` | Ubuntu packages, plus gh, the 1Password CLI, cloudflared and Docker from their apt repositories, and tea, reoclo and Tailscale |
+| `docker` | Rootless Docker as a user service, with container logs capped; the system-wide daemon stays off |
+| `links` | The server's dotfiles: `.zshrc`, `.tmux-server.conf` as `~/.tmux.conf`, omo's hooks, extensions, prompts and themes, the systemd units and every script in `.local/bin` |
+| `shell` | zsh as the login shell, with oh-my-zsh |
+| `runtimes` | Node 22 through nvm, and Bun |
+| `ai` | omo, Claude Code and `link-ai-configs.sh` |
+| `services` | Lingering, so user services run without a login; tmux, a weekly Docker cleanup and a daily `omo update` as user units; `tmux-rehome`; unattended security upgrades |
+| `ssh` | SSH with keys only, no root login, only this user |
+| `firewall` | Incoming traffic only from the tailnet; it waits until Tailscale is up, so it never locks you out |
+
+Like `setup-mac.sh`, it is safe to rerun and reports failed steps at the end. Sign-ins stay manual and are listed when it finishes: Tailscale, omo, Claude Code, `gh`, `tea`, `reoclo`, a 1Password service account, and omo's MCP keys in `~/.omo/agent/mcp.json`.
 
 `.tmux-server.conf` is a lightweight, plugin-free tmux config for remote servers.
 
