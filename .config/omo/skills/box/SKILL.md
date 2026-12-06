@@ -34,9 +34,9 @@ A session started by a move has no dependencies installed yet, and binds the Stu
 
 A check that needs the Mac (its apps and system extensions, a `sudo` prompt, the browser David is signed into, Xcode or a simulator, launchd) is a request, not a move: never move the session for it, and never use omo's own device relay. Commit first, since the request runs against your pushed commit, then call the `board` tool with action `ask` and `machine: mac`:
 
-- `kind: run` with `command`: a command that prints what you need. Files it writes to `$BOARD_OUT` (screenshots, logs) come back with the result.
+- `kind: run` with `command`: a command that prints what you need. Files it writes to `$BOARD_OUT` (screenshots, logs) come back with the result. Prefer printed text (status JSON, logs, a page's text) to screenshots: it is exact and cheaper to read, and screenshots come back at most 1600 px wide.
 - `kind: attended` with `command`: for `sudo` or a system dialog. It opens in a window on the Mac that David watches and answers.
-- `kind: task` with `prompt`: an agent on the Mac checks something interactively (the app, the signed-in browser) and reports, with screenshots.
+- `kind: task` with `prompt`: an agent on the Mac checks something interactively (the app, the signed-in browser) and reports, with screenshots. Its result is the report it sends once the whole check is done, so a long check (builds, `sudo` prompts) stays open while it waits.
 
 David approves each request in Herdr's queue or on Telegram, and can let a session's run requests through for a while. It runs in a throwaway checkout of your commit on the Mac, with the Mac's own `.env` files. Say exactly what to check: that is what David reads before approving. Then keep working or end your turn: the result arrives as a message (`board` action `result` with `wait` blocks for a short run).
 
