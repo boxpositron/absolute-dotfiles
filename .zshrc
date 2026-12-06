@@ -487,7 +487,8 @@ owt() {
 }
 (( $+commands[owt] )) && _cached_source owt owt command owt completion zsh
 
-export SSH_AUTH_SOCK=~/Library/Group\ Containers/2BUA8C4S2C.com.1password/t/agent.sock
+# 1Password's SSH agent on macOS; servers keep the agent their SSH session forwards, if any.
+[[ $OSTYPE == darwin* ]] && export SSH_AUTH_SOCK=~/Library/Group\ Containers/2BUA8C4S2C.com.1password/t/agent.sock
 
 # Connect to the dev server ($FS_HOST) over mosh instead of ssh. Mosh is UDP with no TCP
 # flow to reset, so it rides through Starlink/hotspot IP changes, laptop sleep
