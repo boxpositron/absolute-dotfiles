@@ -49,7 +49,7 @@
 // close by itself while one is pinned.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input } from "gpui-base";
-import { exec, home, appHome, theme, props, settings, shared, setShared, run, readTextFile, layout, window, openOverlay } from "herdr";
+import { exec, home, appHome, theme, props, settings, shared, setShared, run, readTextFile, layout, window, openOverlay, notify } from "herdr";
 import { INK, isHud, spinner, display, frame, fill, caps, button as hudButton, title as hudTitle } from "./hud.js";
 
 const SEP = "|^|";
@@ -64,6 +64,8 @@ const KINDS = {
   done: { label: "FINISHED", tone: "done", rank: 1 },
   partial: { label: "STEP DONE", tone: "done", rank: 1 },
   reminder: { label: "DUE", tone: "blocked", rank: 2 },
+  move: { label: "MOVE FAILED", tone: "ansi1", rank: 2 },
+  stalled: { label: "STALLED", tone: "blocked", rank: 2 },
 };
 const GENERIC = new Set(["bun", "node", "omo", "zsh", "bash", "fish", "sh", "mosh-client", "ssh"]);
 // A reply longer than this is cut: shared values are kept on disk.
@@ -288,6 +290,10 @@ export default class PriorityQueue extends View {
     if (this.headless) {
       this.sessions = [];
       this.etag = null;
+      this.handoffs = [];
+      this.handoffEtag = null;
+      this.localMachine = null;
+      this.moveProblem = null;
       this.problem = null;
       // pane -> {since, sid}: the omo session in it, looked up again when its state changes.
       this.sids = new Map();
@@ -346,7 +352,7 @@ export default class PriorityQueue extends View {
 
   publish(queue) {
     const studio = this.due?.problem ? `Studio reminders may be missing: ${this.due.problem}` : null;
-    const next = { items: queue, problem: [this.problem, studio].filter(Boolean).join("\n\n") || null };
+    const next = { items: queue, problem: [this.problem, this.moveProblem, studio].filter(Boolean).join("\n\n") || null };
     if (JSON.stringify(shared("omo.queue") ?? null) !== JSON.stringify(next)) setShared("omo.queue", next);
     this.steer(queue);
   }
@@ -357,6 +363,7 @@ export default class PriorityQueue extends View {
     const panes = parse(shared("omo.list")?.out);
     await this.matchSessions(panes);
     await this.readSessions();
+    await this.readHandoffs();
     // omo-status sets a pane working the moment its question is answered; agent-state takes a few seconds more to
     // hear it, and holds the session blocked on the question until then. So a block that began before your last
     // answer to the session raises no card, and its questions from before then make no other card a question: the
@@ -374,7 +381,7 @@ export default class PriorityQueue extends View {
       });
     }
     for (const s of this.sessions) {
-      if (s.lifecycle !== "blocked" || covered.has(s.sid) || s.lifecycleSince < (answeredAt.get(s.sid) ?? 0)) continue;
+      if (s.stalled || s.lifecycle !== "blocked" || covered.has(s.sid) || s.lifecycleSince < (answeredAt.get(s.sid) ?? 0)) continue;
       // agent-state can hold a Herdr tab's grouped session ("work~12:1.1"): its window is the same in the session it stands for.
       const target = s.tmux?.replace(/~\d+(?=:|$)/, "") ?? null;
       items.push({
@@ -408,6 +415,26 @@ export default class PriorityQueue extends View {
       if (it.questions?.length) it.kind = "input";
     }
     for (const sid of [...this.details.keys()]) if (!items.some((it) => it.sid === sid)) this.details.delete(sid);
+    for (const h of this.handoffs) {
+      if (h.to.mode !== "work" || !this.localMachine || h.from?.machine !== this.localMachine
+        || Date.now() - h.updatedAt > 24 * 3600000
+        || !(h.status === "failed" || (h.status === "cancelled" && h.detail))) continue;
+      items.push({
+        key: `move|${h.id}|${h.updatedAt}`, kind: "move", move: h, machine: h.to.machine,
+        sid: h.from.sid ?? null, at: h.from.machine, name: h.from.name || bySid.get(h.from.sid)?.name || h.from.sid || "Session",
+        since: h.updatedAt, msg: h.detail || "The move failed without a reason.", looking: false,
+      });
+    }
+    for (const s of this.sessions) {
+      if (!s.stalled) continue;
+      const target = s.tmux?.replace(/~\d+(?=:|$)/, "") ?? null;
+      items.push({
+        key: `${s.machine}/${s.sid}|stalled|${s.stalled.reason}|${s.stalled.since}`, kind: "stalled", stalled: s.stalled,
+        machine: s.machine, at: s.machine, sid: s.sid, name: s.name || s.project || "omo session",
+        session: target?.split(":")[0] ?? null, tmux: target, host: s.host ?? null,
+        since: s.stalled.since, looking: false,
+      });
+    }
     items.push(...(await this.readReminders()));
     const dismissed = new Set(shared("omo.queue.dismissed") ?? []);
     const shown = items.filter((it) => !dismissed.has(it.key))
@@ -471,6 +498,30 @@ export default class PriorityQueue extends View {
       this.problem = null;
     } catch (e) {
       this.problem = `${e?.message ?? e}`;
+    }
+  }
+
+  async readHandoffs() {
+    try {
+      if (!this.localMachine) {
+        const host = await exec("hostname", []);
+        const state = await exec("curl", ["-fsS", "-m", "5", `${AGENT_STATE}/api/state`]);
+        if (host.code !== 0 || state.code !== 0) throw new Error("Couldn't identify this computer in agent-state.");
+        this.localMachine = JSON.parse(state.stdout).machines.find((m) => m.host === host.stdout.trim())?.name ?? null;
+        if (!this.localMachine) throw new Error("This computer hasn't reported to agent-state yet.");
+      }
+      const args = ["-s", "-m", "5", "-D", "/dev/stderr", `${AGENT_STATE}/api/handoffs?limit=200`];
+      if (this.handoffEtag) args.unshift("-H", `If-None-Match: ${this.handoffEtag}`);
+      const r = await exec("curl", args);
+      const status = Number(r.stderr.match(/^HTTP\/[\d.]+ (\d{3})/m)?.[1] ?? 0);
+      if (r.code !== 0 || (status !== 200 && status !== 304)) throw new Error(`Couldn't read moves (${status || r.code}).`);
+      if (status === 200) {
+        this.handoffs = JSON.parse(r.stdout);
+        this.handoffEtag = r.stderr.match(/^etag:\s*(\S+)/im)?.[1] ?? null;
+      }
+      this.moveProblem = null;
+    } catch (e) {
+      this.moveProblem = `Move failures may be missing: ${e?.message ?? e}`;
     }
   }
 
@@ -670,6 +721,17 @@ export default class PriorityQueue extends View {
   }
 
   body(t, it) {
+    if (it.kind === "move") return v_flex().gap(8)
+      .child(div().text_size(11.5).text_color(t.muted).child(`Target: ${it.move.to.machine}`))
+      .child(this.markdown(t, `move-${it.key}`, it.msg));
+    if (it.kind === "stalled") {
+      const minutes = Math.max(0, Math.floor((Date.now() - it.stalled.since) / 60000));
+      const reason = it.stalled.reason === "blocked" ? `Blocked on a question for ${minutes} min`
+        : `Silent for ${(minutes / 60).toFixed(1)} h with work open`;
+      return v_flex().gap(4)
+        .child(div().text_size(12.5).font_semibold().text_color(t.blocked).child(`Stalled on ${it.machine}`))
+        .child(div().text_size(12.5).line_height(1.4).text_color(t.foreground).child(reason));
+    }
     if (it.kind === "reminder") return this.reminderBody(t, it);
     if (it.kind === "input" || (it.kind === "blocked" && it.questions?.length)) {
       const qs = it.questions?.length ? it.questions : [{ question: it.msg.replace(/^Needs your input:\s*/, "") || "It's waiting for you.", options: [] }];
@@ -781,6 +843,7 @@ export default class PriorityQueue extends View {
   }
 
   actions(t, it) {
+    if (it.kind === "move" || it.kind === "stalled") return this.moveActions(t, it);
     if (it.kind === "reminder") return this.reminderActions(t, it);
     const st = this.status.get(it.key), held = this.answered.has(it.key);
     const canReply = Boolean(it.sid && it.at) && !held;
@@ -795,6 +858,51 @@ export default class PriorityQueue extends View {
       .child(div().flex_1())
       .when(Boolean(st) && !held, (el) => el.child(div().min_w(0).truncate().font_family(mono()).text_size(10.5)
         .text_color(t.ansi1).tooltip(st).child(st)));
+  }
+
+  moveActions(t, it) {
+    const busy = this.working.get(it.key), held = this.answered.has(it.key), st = this.status.get(it.key);
+    return v_flex().gap(6).pt(2)
+      .when(!busy, (el) => el.child(h_flex().flex_wrap().gap(6).items_center()
+        .when(it.kind === "move", (row) => row
+          .when(Boolean(it.sid), (buttons) => buttons.child(this.button(t, `retry-${it.key}`, "RETRY", "terminal", "Try this move again",
+            (cx) => this.moveCommand(it, ["move", it.sid, "--to", it.move.to.machine], null, "Retrying", cx))))
+          .child(this.button(t, `keep-${it.key}`, "KEEP ON MAC", "check", "Dismiss this move failure",
+            (cx) => { this.unpin(it.key); this.seen(it, cx); }, t.done)))
+        .when(it.kind === "stalled", (row) => row
+          .child(this.button(t, `open-${it.key}`, "OPEN", "terminal", "Show the session in Herdr", (cx) => {
+            if (it.tmux) this.goTo(it, cx);
+            else this.moveCommand(it, ["open", it.machine, it.sid], null, "Opening", cx);
+          }))
+          .when(!held, (buttons) => buttons.child(this.button(t, `nudge-${it.key}`, "NUDGE", "square-pen", "Send continue to this session",
+            (cx) => this.reply(it, "continue", cx))))
+          .child(this.button(t, `park-${it.key}`, "PARK", "check", "Park this session on its machine",
+            (cx) => this.moveCommand(it, ["park", it.sid], it.machine, "Parking", cx))))))
+      .when(Boolean(busy), (el) => el.child(div().font_family(mono()).text_size(10.5).text_color(t.working).child(`${busy}...`)))
+      .when(Boolean(st) && !held, (el) => el.child(div().text_size(11.5).line_height(1.4).text_color(t.ansi1).child(st)));
+  }
+
+  moveCommand(it, args, machine, doing, cx) {
+    if (this.working.has(it.key)) return;
+    this.working.set(it.key, doing);
+    this.status.delete(it.key);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await exec(machine ? "sh" : `${home()}/.local/bin/omo-sessions`,
+        machine ? ["-c", 'exec "$HOME/.local/bin/omo-sessions" "$@"', "_", ...args] : args,
+        { ...(machine ? { on: machine } : {}), timeout: 600000 })
+        .catch((e) => ({ code: -1, stderr: String(e?.message ?? e) }));
+      this.working.delete(it.key);
+      if (r.code === 0 && args[0] !== "open") {
+        this.unpin(it.key);
+        this.seen(it, cx);
+      } else if (r.code !== 0) {
+        const message = r.stderr.trim() || `omo-sessions ${args[0]} failed (${r.code})`;
+        this.status.set(it.key, message);
+        notify({ title: `${doing} failed`, body: message, level: "error" });
+      }
+      cx.notify();
+    });
   }
 
   // On an answered card, above the greyed-out rest: what you answered, and that the agent hasn't taken it yet.

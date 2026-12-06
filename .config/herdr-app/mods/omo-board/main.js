@@ -20,12 +20,13 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { exec, home, theme, props, settings, closeOverlay } from "herdr";
+import { exec, home, theme, props, settings, closeOverlay, notify } from "herdr";
 import { INK, isHud, display, frame, fill, caps, readout, button as hudButton, title as hudTitle, modalFrame } from "./hud.js";
 
 // Live sessions only, compact (no transcripts): about 12 KB where the full list is about 700 KB.
 const SESSIONS = "http://127.0.0.1:4747/api/sessions?alive=1&compact=1";
 const LIBRARY = "http://127.0.0.1:4747/api/library?compact=1";
+const API = SESSIONS.split("/api/")[0];
 const CACHE = "sessions";
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
@@ -109,6 +110,12 @@ export default class Board extends View {
     this.sessions = cached?.sessions ?? [];
     this.parked = [];
     this.parkedBody = "";
+    this.capacity = [];
+    this.handoffs = [];
+    this.moveEtags = {};
+    this.localMachine = null;
+    this.working = new Set();
+    this.choosing = null;
     this.etag = cached?.etag ?? null;
     this.fetchedAt = cached?.at ?? 0;
     this.loaded = Boolean(cached);
@@ -172,6 +179,27 @@ export default class Board extends View {
           if (Array.isArray(parked)) {
             this.parked = parked;
             this.parkedBody = library.stdout;
+            changed = true;
+          }
+        }
+        // Capacity and handoffs change independently of the session list.
+        for (const [field, path] of [["capacity", "/api/capacity"], ["handoffs", "/api/handoffs?limit=200"]]) {
+          const args = ["-s", "-m", "5", "-D", "/dev/stderr", `${API}${path}`];
+          if (this.moveEtags[field]) args.unshift("-H", `If-None-Match: ${this.moveEtags[field]}`);
+          const r = await exec("curl", args);
+          const status = Number(r.stderr.match(/^HTTP\/[\d.]+ (\d{3})/m)?.[1] ?? 0);
+          if (r.code !== 0 || (status !== 200 && status !== 304)) throw new Error(`Couldn't read ${field} (${status || r.code})`);
+          if (status === 200) {
+            this[field] = JSON.parse(r.stdout);
+            this.moveEtags[field] = r.stderr.match(/^etag:\s*(\S+)/im)?.[1] ?? null;
+            changed = true;
+          }
+        }
+        if (!this.localMachine) {
+          const host = await exec("hostname", []);
+          const state = await exec("curl", ["-fsS", "-m", "5", `${API}/api/state`]);
+          if (host.code === 0 && state.code === 0) {
+            this.localMachine = JSON.parse(state.stdout).machines.find((m) => m.host === host.stdout.trim())?.name ?? null;
             changed = true;
           }
         }
@@ -248,6 +276,82 @@ export default class Board extends View {
     });
   }
 
+  queuedMove(s) {
+    return this.handoffs.find((h) => h.to.mode === "work" && h.status === "queued" && h.from?.sid === s.sid && h.from.machine === s.machine);
+  }
+
+  move(s, args, cx) {
+    const key = `${s.machine}/${s.sid}`;
+    if (this.working.has(key)) return;
+    if (!this.localMachine) {
+      notify({ title: "Move unavailable", body: "Couldn't identify this computer in agent-state. Refresh the Board and try again.", level: "error" });
+      return;
+    }
+    this.working.add(key);
+    this.choosing = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const remote = s.machine !== this.localMachine;
+      const r = await exec(remote ? "sh" : `${home()}/.local/bin/omo-sessions`,
+        remote ? ["-c", 'exec "$HOME/.local/bin/omo-sessions" "$@"', "_", "move", ...args] : ["move", ...args],
+        { ...(remote ? { on: s.machine } : {}), timeout: 600000 })
+        .catch((e) => ({ code: -1, stderr: String(e?.message ?? e) }));
+      this.working.delete(key);
+      if (r.code !== 0) notify({ title: "Move failed", body: r.stderr.trim() || `omo-sessions move failed (${r.code})`, level: "error" });
+      this.refresh(cx);
+      cx.notify();
+    });
+  }
+
+  moveButton(t, id, label, action) {
+    return (this.hud ? hudButton(t, id, label, { h: 20 })
+      : div().id(id).px(6).h(20).flex().items_center().rounded(3).border_1().border_color(t.working + "66")
+        .font_family(mono()).text_size(10.5).text_color(t.working).cursor_pointer().hover((st) => st.bg(t.working + "1f")).child(label))
+      .on_click((_e, cx) => { cx.stop_propagation(); action(cx); });
+  }
+
+  moveControls(t, s) {
+    const key = `${s.machine}/${s.sid}`, move = this.queuedMove(s);
+    // A session filed after it moved carries on elsewhere: sending it again would start a second one.
+    const boxes = String(s.reason ?? "").startsWith("moved to") ? []
+      : this.capacity.filter((c) => typeof c.slots === "number" && c.machine !== s.machine);
+    const position = move ? (this.capacity.find((c) => c.machine === move.to.machine)?.queued ?? []).indexOf(move.id) + 1 : 0;
+    const queued = move ? `Queued for ${move.to.machine}${position ? ` #${position}` : ""}` : "";
+    return v_flex().gap(4)
+      .when(Boolean(move), (el) => el.child(div().text_size(11.5).line_height(1.4).text_color(t.blocked).child(queued)))
+      .when(this.working.has(key), (el) => el.child(div().font_family(mono()).text_size(10.5).text_color(t.working).child("Moving...")))
+      .when(!this.working.has(key), (el) => el.child(h_flex().flex_wrap().gap(6).pt(3)
+        .when(boxes.length > 0, (row) => row.child(this.moveButton(t, `move-${key}`, "Send to box", (cx) => {
+          if (boxes.length > 1) { this.choosing = this.choosing === key ? null : key; cx.notify(); }
+          else this.move(s, [s.sid, "--to", boxes[0].machine], cx);
+        })))
+        .when(Boolean(move), (row) => row.child(this.moveButton(t, `cancel-${key}`, "Cancel move", (cx) => this.move(s, ["--cancel", move.id], cx))))))
+      .when(this.choosing === key && !this.working.has(key), (el) => el.child(v_flex().gap(4)
+        .child(div().text_size(11.5).text_color(t.muted).child("Choose a box"))
+        .children(boxes.map((box) => this.moveButton(t, `to-${key}-${box.machine}`, box.machine, (cx) => this.move(s, [s.sid, "--to", box.machine], cx))
+          .tooltip(box.full ? `Queues here: ${box.reasons.join("; ")}` : `${box.used}/${box.slots} slots used`)))));
+  }
+
+  capacityChips(t) {
+    return h_flex().flex_wrap().flex_none().px(22).pt(10).gap(8)
+      .children(this.capacity.filter((c) => typeof c.slots === "number").map((box) => {
+        const tone = box.full ? t.blocked : t.working, m = box.metrics;
+        const tip = [
+          `${box.used}/${box.slots} sessions, ${box.pending} pending`,
+          box.online ? "Online" : "Offline",
+          m?.memTotal > 0 ? `Memory used: ${Math.round((1 - m.memAvailable / m.memTotal) * 100)}%` : "Memory: unavailable",
+          m ? `Load: ${m.load1.toFixed(2)} (${m.cpus} CPUs)` : "Load: unavailable",
+          m ? `Free disk: ${(m.diskFree / 1073741824).toFixed(1)} GiB` : "Free disk: unavailable",
+          ...(box.full ? box.reasons : []),
+        ].join("\n");
+        return h_flex().id(`capacity-${box.machine}`).relative().px(8).h(24).gap(6).items_center()
+          .when(this.hud, (el) => el.children(frame(5, { bg: tone + "14", line: tone + "80" })))
+          .when(!this.hud, (el) => el.rounded(3).border_1().border_color(tone + "66").bg(t.chrome))
+          .tooltip(tip).text_color(tone)
+          .child(div().font_family(mono()).text_size(10.5).child(`${box.machine} ${box.used}/${box.slots}`));
+      }));
+  }
+
   shell(t, id, tone, body) {
     if (this.hud) return h_flex().id(id).relative().items_stretch().flex_none().hover((st) => st.opacity(0.85))
       .children(frame(8, { bg: tone + "0f", line: tone + "80" }))
@@ -269,6 +373,7 @@ export default class Board extends View {
       .child(div().truncate().font_semibold().text_color(t.foreground)
         .when(this.hud, (el) => el.font_family(display()).text_size(14.5)).child(s.name || s.project || "omo session"))
       .child(div().truncate().font_family(mono()).text_size(10.5).text_color(t.dim).child(this.where(s)))
+      .child(this.moveControls(t, s))
       .when(Boolean(s.excerpt), (el) => el.child(div().text_size(11.5).line_height(1.4).max_h(48).overflow_hidden().text_color(t.muted).child(s.excerpt)))
       .when(Boolean(next), (el) => el.child(div().truncate().text_size(11.5).text_color(t.muted).child(`Next: ${next}`)))
       .child(h_flex().pt(3).gap(8).items_center().font_family(mono()).text_size(10.5).text_color(t.dim)
@@ -293,6 +398,7 @@ export default class Board extends View {
       .child(div().truncate().font_semibold().text_color(t.foreground)
         .when(this.hud, (el) => el.font_family(display()).text_size(14.5)).child(s.name || s.project || "omo session"))
       .child(div().truncate().font_family(mono()).text_size(10.5).text_color(t.dim).child(this.where(s)))
+      .child(this.moveControls(t, s))
       .when(Boolean(text), (el) => el.child(div().text_size(11.5).line_height(1.4).max_h(48).overflow_hidden()
         .text_color(key === "needs" ? t.foreground : t.muted).child(text)))
       .child(h_flex().pt(3).gap(8).items_center().font_family(mono()).text_size(10.5).text_color(t.dim)
@@ -424,6 +530,7 @@ export default class Board extends View {
           .font_family(mono()).text_size(11).font_bold().text_color(t.working).cursor_pointer()
           .hover((st) => st.bg(t.working + "1f")).tooltip("Close (Esc)").on_click(() => this.close())
           .child("ESC")))
+      .when(this.capacity.some((c) => typeof c.slots === "number"), (el) => el.child(this.capacityChips(t)))
       // Backspace closes an empty search: its binding matches only while the field is empty, so with text
       // the field's own Backspace deletes as usual.
       .when(this.searching, (el) => el.child(this.hud ? this.hudSearch(t, filtering, hits) : h_flex().when(!this.query, (bar) => bar.key_context("OmoBoardSearchEmpty"))
