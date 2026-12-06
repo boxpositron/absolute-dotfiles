@@ -534,6 +534,20 @@ default_target() {
   printf '%s\n' "$boxes"
 }
 
+# The .env files a checkout keeps out of git, one path per line: untracked, and not in a nested git checkout or a
+# folder git ignores. The same set owt copies into a new workspace; tracked ones travel with the branch.
+env_files() {
+  local rel parent
+  (cd "$1" && find . -maxdepth 3 \( -name node_modules -o -name .git \) -prune -o -type d ! -path . -exec test -e '{}/.git' ';' -prune \
+     -o -type f -name '.env*' ! -name '*.example' ! -name '*.sample' ! -name '*.template' -print | sed 's|^\./||' |
+    while IFS= read -r rel; do
+      git ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 && continue
+      parent=$(dirname "$rel")
+      if [[ $parent != . ]] && git check-ignore -q -- "$parent/"; then continue; fi
+      printf '%s\n' "$rel"
+    done)
+}
+
 # The .env files the work needs (the ones owt copies into a new workspace) go straight to the target, into a folder
 # its delivery moves them from; never through git or agent-state. A target hc can't reach from here gets none.
 copy_env_to() {
@@ -546,8 +560,7 @@ copy_env_to() {
     fi
     hc file write --on "$remote" ".local/state/omo-sessions/incoming/$id/$rel" <"$top/$rel" >/dev/null || return 1
     count=$((count + 1))
-  done < <(cd "$top" && find . -maxdepth 3 -type f -name '.env*' ! -name '*.example' ! -name '*.sample' ! -name '*.template' \
-    ! -path '*/node_modules/*' ! -path './.git/*' | sed 's|^\./||')
+  done < <(env_files "$top")
   ((count == 0)) || echo "copied $count .env file(s) to $to"
 }
 
