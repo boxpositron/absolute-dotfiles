@@ -268,12 +268,23 @@ omo_command() {
   printf '%s\n' "$command; [ \"\$(tmux show-options -pqv @omo_moved 2>/dev/null)\" = 1 ] || exec ${SHELL:-/bin/sh} -l"
 }
 
-# A new tmux window running omo, left in the background. Prints its pane.
+# The tmux session a name stands for: a Herdr tab's grouped session ("<session>~<window id>", tab mode) stands for
+# the session it shares windows with.
+real_session() {
+  local session=$1
+  if [[ $session == *~[0-9]* ]]; then session=${session%~*}; fi
+  printf '%s' "$session"
+}
+
+# A new tmux window running omo, left in the background, in tmux session <session> (made when missing; without one,
+# a session named after the folder). Prints its pane.
 launch() {
   local cwd=$1 session=$2 window=$3 id=$4 shell=${SHELL:-/bin/sh} command
   shift 4
   command=$(omo_command "$@")
-  [[ -n $session ]] || session=$(basename "$cwd" | tr '.:' '--')
+  session=$(real_session "$session")
+  [[ -n $session ]] || session=$(basename "$cwd")
+  session=${session//[.:]/-}
   window=${window:0:30}
   if tmux has-session -t "=$session" 2>/dev/null; then
     tmux new-window -d -P -F '#{pane_id}' -t "=$session:" -c "$cwd" -n "$window" ${id:+-e "OMO_HANDOFF_ID=$id"} -- "$shell" -lic "$command"
@@ -301,7 +312,7 @@ cmd_file() {
   pane=${pane:-${TMUX_PANE:-}}
   if [[ -n $pane ]]; then
     place=$(tmux display-message -p -t "$pane" '#{session_name}:#{window_index}' 2>/dev/null)
-    tmux_session=${place%:*}
+    tmux_session=$(real_session "${place%:*}")
   fi
   entry=$(jq -cn --arg sid "$sid" --argjson at "$(now_ms)" --arg reason "$reason" --arg cwd "$cwd" --arg name "$name" \
     --arg tmux "$place" --arg session "$tmux_session" --arg file "$file" --arg resume "cd $(printf '%q' "$cwd") && omo --session $sid" \
@@ -466,7 +477,7 @@ deliver_work() {
     prompt+=" The work covers Studio task(s) $tasks: before changing anything, run \`omo-work bind ${tasks%% *}${client:+ $client}$([[ $kind == in-house ]] && echo ' --in-house')\`."
   fi
   prompt+=$'\n\nIts handoff:\n\n'"$(jq -r 'if (.summary // "") == "" then "(none was written; start from the end of its transcript)" else .summary end' <<<"$record")"
-  pane=$(launch "$cwd" "" "${name:-moved}" "$id" --name "${name:-moved}" -- "[Handoff $id from $from] $prompt") ||
+  pane=$(launch "$cwd" "$(jq -r '.from.tmux // empty' <<<"$record")" "${name:-moved}" "$id" --name "${name:-moved}" -- "[Handoff $id from $from] $prompt") ||
     move_failed "couldn't open a tmux window on $machine"
   # The tmux session it is in, so the machine it came from can show it in Herdr.
   update_handoff "$record" '.status = "delivered" | .to.session = $s' --arg s "$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null)"
@@ -675,7 +686,7 @@ cmd_late() {
 # the target's collector delivers from. A full target queues it: the session keeps working until a slot frees.
 cmd_move() {
   local to="" self_mode=0 spec="" cancel="" file sid name cwd machine top checkout branch remote client kind found capacity moved
-  local queued counted id summary record position
+  local queued counted id summary record position pane tsession
   while (($#)); do
     case $1 in
       --to) to=${2:?--to needs a machine}; shift 2 ;;
@@ -738,13 +749,21 @@ cmd_move() {
   summary=""
   if ((self_mode)) && [[ ! -t 0 ]]; then summary=$(cat); fi
   [[ -n $summary ]] || summary=$(handoff_text "$file")
+  # The tmux session it runs in here (a parked one: the one it was filed from). The target opens it in a tmux session of
+  # the same name, so the name follows the work from machine to machine.
+  pane=$(pane_of "$sid")
+  if [[ -n $pane ]]; then
+    tsession=$(real_session "$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null)")
+  else
+    tsession=$(real_session "$(library_entry "$sid" | jq -r '.tmuxSession // empty' 2>/dev/null)")
+  fi
   record=$(jq -cn --arg id "$id" --argjson now "$(now_ms)" --arg queuedAt "$(jq -r '.at // empty' <<<"$queued")" \
-    --arg machine "$machine" --arg sid "$sid" --arg name "$name" --arg to "$to" --arg cwd "$(tilde "$top")${cwd#"$top"}" \
+    --arg machine "$machine" --arg sid "$sid" --arg name "$name" --arg tmux "$tsession" --arg to "$to" --arg cwd "$(tilde "$top")${cwd#"$top"}" \
     --arg repo "$remote" --arg branch "$branch" --arg worktree "$(tilde "$top")" --arg checkout "$(tilde "$checkout")" \
     --arg tasks "$(work_state "$sid" tasks)" --arg client "$client" --arg kind "$kind" --arg file "$file" --arg summary "$summary" \
     --argjson trusted "$(if is_trusted "$top"; then echo true; else echo false; fi)" \
     '{id: $id, at: (if $queuedAt == "" then $now else ($queuedAt | tonumber) end), updatedAt: $now,
-      from: ({machine: $machine, sid: $sid, name: $name} | with_entries(select(.value != ""))),
+      from: ({machine: $machine, sid: $sid, name: $name, tmux: $tmux} | with_entries(select(.value != ""))),
       to: {machine: $to, cwd: $cwd, mode: "work"}, task: ("Carry on: " + (if $name == "" then $sid else $name end)), status: "sent",
       work: {repo: $repo, branch: $branch, worktree: $worktree, checkout: $checkout, trusted: $trusted},
       tasks: ($tasks | split(" ") | map(select(. != ""))), transcript: {machine: $machine, path: $file}, summary: $summary}
