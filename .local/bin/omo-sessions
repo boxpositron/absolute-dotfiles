@@ -623,9 +623,13 @@ wait_for_move() {
         cmd_file "$sid" --reason "moved to $to" --session-file "$file"
         pane=$(pane_of "$sid")
         [[ -z $pane ]] || tmux set-option -p -t "$pane" @omo_moved 1
-        # Herdr here opens spaces by itself only for this machine's sessions, so it is shown the moved one.
+        # Herdr here opens spaces by itself only for this machine's sessions, so it is shown the moved one: once omo runs
+        # there, as a session delivered a moment ago isn't listed yet. nohup: this window may close before that.
         if [[ -n $session ]] && pgrep -x Herdr >/dev/null; then
-          ("$HOME/.local/bin/omo-status" spaces --only "$(hc_machine "$to")/$session" >/dev/null 2>&1 &)
+          (nohup bash -c 'for _ in $(seq 24); do
+              if "$HOME/.local/bin/omo-status" list 2>/dev/null | grep -qF "|^|$1|^|"; then exec "$HOME/.local/bin/omo-status" spaces --only "$1"; fi
+              sleep 5
+            done' _ "$(hc_machine "$to")/$session" >/dev/null 2>&1 &)
         fi
         if is_live "$sid"; then write_request "$sid" '{"action":"quit"}'; fi
         echo "moved to $to: this session is filed in the library and closes"
