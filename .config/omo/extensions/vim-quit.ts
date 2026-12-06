@@ -34,7 +34,9 @@ const REQUESTS = join(STATE, "requests");
 const OMO_SESSIONS = join(homedir(), ".local/bin/omo-sessions");
 const OWT = join(homedir(), ".local/bin/owt");
 
-type Request = { action: "quit" | "reboot" | "message" | "move"; text?: string; handoff?: string; from?: string; to?: string };
+// A message with `box` asks the session to move to that machine (`omo-sessions move`): run /box there. The text says the
+// same in words, for sessions started before this extension knew about moves.
+type Request = { action: "quit" | "reboot" | "message"; text?: string; handoff?: string; from?: string; box?: string };
 
 function omoSessions(args: string[]): Promise<void> {
 	return new Promise((resolve) => {
@@ -108,19 +110,19 @@ export default function (pi: ExtensionAPI) {
 			if (request.action === "quit" || request.action === "reboot") {
 				ctx.ui.notify(request.action === "reboot" ? "Restarting this session" : "Closing this session (kept in the library)", "info");
 				ctx.shutdown();
+			} else if (request.action === "message" && request.box) {
+				// After the turn under way, if any: the move commits and pushes the work as it is then.
+				boxing = true;
+				ctx.ui.notify(`Moving this session to ${request.box} once it is idle`, "info");
+				pi.sendUserMessage(`/box ${request.box}`, {
+					expandPromptTemplates: true,
+					...(ctx.isIdle() ? {} : { deliverAs: "followUp" as const }),
+				});
 			} else if (request.action === "message" && request.text) {
 				// A message with no handoff (a Studio reminder falling due, through `omo-sessions resume`) says what it is.
 				const framed = request.handoff ? `[Handoff ${request.handoff} from ${request.from ?? "another session"}] ${request.text}` : request.text;
 				pi.sendUserMessage(framed, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
 				if (request.handoff) void omoSessions(["taken", request.handoff, sid]);
-			} else if (request.action === "move") {
-				// After the turn under way, if any: the move commits and pushes the work as it is then.
-				boxing = true;
-				ctx.ui.notify(`Moving this session${request.to ? ` to ${request.to}` : ""} once it is idle`, "info");
-				pi.sendUserMessage(request.to ? `/box ${request.to}` : "/box", {
-					expandPromptTemplates: true,
-					...(ctx.isIdle() ? {} : { deliverAs: "followUp" as const }),
-				});
 			}
 		};
 

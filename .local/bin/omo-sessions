@@ -230,6 +230,13 @@ write_request() {
   printf '%s\n' "$2" >"$requests/.$1.tmp" && mv "$requests/.$1.tmp" "$requests/$1.json"
 }
 
+# Asks a live session to move itself to <machine>. A message request: vim-quit sees `box` and runs /box, and a session
+# started before vim-quit knew about moves reads the same instruction in the text.
+ask_to_move() {
+  write_request "$1" "$(jq -cn --arg to "$2" '{action: "message", box: $to,
+    text: ("Move the work of this session to " + $to + ": read ~/.omo/agent/prompts/box.md and follow its steps, with " + $to + " as the machine named there.")}')"
+}
+
 # What a pane runs for omo with these arguments: the login shell starts omo and stays when it exits.
 omo_command() {
   local command=omo arg
@@ -599,7 +606,8 @@ cancel_move() {
   IFS=$'\t' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$latest")")"
   status=${status:-$(jq -r .status <<<"$latest")}
   [[ $status == queued || $status == sent ]] || die "move $id is $status; only a queued or sent move can be cancelled"
-  update_handoff "$latest" '.status = "cancelled" | .detail = $d' --arg d "cancelled on $(self_machine)"
+  # No detail: a cancelled move with one is a move that timed out, which Herdr's queue shows as failed.
+  update_handoff "$latest" '.status = "cancelled" | del(.detail)'
   echo "cancelled move $id"
 }
 
@@ -608,7 +616,7 @@ cancel_move() {
 # handoff. Its work is committed as "WIP: moved to <machine>" and pushed, and the record goes to agent-state, which
 # the target's collector delivers from. A full target queues it: the session keeps working until a slot frees.
 cmd_move() {
-  local to="" self_mode=0 spec="" cancel="" file sid name cwd machine top checkout branch remote client kind found capacity
+  local to="" self_mode=0 spec="" cancel="" file sid name cwd machine top checkout branch remote client kind found capacity moved
   local queued counted id summary record position
   while (($#)); do
     case $1 in
@@ -636,8 +644,11 @@ cmd_move() {
   machine=$(self_machine)
   [[ -n $to ]] || to=$(default_target "$sid") || exit 1
   [[ $to != "$machine" ]] || die "${name:-$sid} is on $machine already"
+  # The copy a move left behind: moving it again would start a second session on the same branch.
+  moved=$(library_entry "$sid" | jq -r 'select(.reason | startswith("moved to")) | .reason' 2>/dev/null)
+  [[ -z $moved ]] || die "${name:-$sid} was $moved: it carries on there, and its /box brings it back"
   if ((!self_mode)) && is_live "$sid"; then
-    write_request "$sid" "$(jq -cn --arg to "$to" '{action: "move", to: $to}')"
+    ask_to_move "$sid" "$to"
     echo "asked ${name:-$sid} to move to $to: it writes its handoff and moves"
     return
   fi
@@ -713,7 +724,7 @@ cmd_release() {
   to=$(jq -r .to.machine <<<"$latest")
   update_handoff "$latest" '.releasedAt = $now'
   if is_live "$sid"; then
-    write_request "$sid" "$(jq -cn --arg to "$to" '{action: "move", to: $to}')"
+    ask_to_move "$sid" "$to"
   else
     nohup "$0" move --to "$to" "$sid" >>"$state/moves.log" 2>&1 </dev/null &
   fi
