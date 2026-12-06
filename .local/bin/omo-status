@@ -41,9 +41,10 @@
 #                                     else a tab in the space named after the session, else a
 #                                     new space for the session. A pane that needs nothing gives
 #                                     way to its session's most urgent pane, unless exact)
-#        omo-status spaces [--local] (a Herdr space for every tmux session running omo; closes
+#        omo-status spaces [--local | --only <machine>/<session>]
+#                                    (a Herdr space for every tmux session running omo; closes
 #                                     the spaces it made for sessions that ended. --local opens
-#                                     spaces only for this computer's sessions)
+#                                     spaces only for this computer's sessions, --only for one)
 #        omo-status open <target> [<host>]
 #                                    (Telegram's "Open on Mac": shows a board session's tmux
 #                                     target in Herdr and brings Herdr forward; a host that is a
@@ -1916,10 +1917,12 @@ PLIST
     shown=$'\n'"$(cut -f1 <<<"$attached")"$'\n'"$(herdr_sessions)"$'\n'
     # --local (omo's start hook, tmux's session-closed hook): a server's session
     # gets a Herdr client, which resizes it under your mosh client, only on request.
-    rows=list
+    rows=list only=""
     if [[ ${2:-} == --local ]]; then
       rows=list-here
     else
+      # --only <machine>/<session>: just that session, which a move started on that machine and you asked for.
+      [[ ${2:-} == --only ]] && only=${3:?--only needs <machine>/<session>}
       for machine in $connected; do
         shown+="$(at "$machine" herdr-sessions 2>/dev/null | sed "s|^|$machine/|")"$'\n'
       done
@@ -1943,6 +1946,7 @@ PLIST
       pane=${line%%"|^|"*} rest=${line#*"|^|"}
       session=${rest%%"|^|"*} rest=${rest#*"|^|"}
       rest=${rest#*"|^|"} folder=${rest%%"|^|"*}
+      [[ -n $only && $session != "$only" ]] && continue
       [[ $shown == *$'\n'"$session"$'\n'* ]] && continue
       shown+="$session"$'\n'
       machine=""

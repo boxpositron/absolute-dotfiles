@@ -167,7 +167,7 @@ update_handoff() {
 
 # A handoff's status as agent-state has it from both machines: status, then detail, tab-separated.
 move_status() {
-  agent_state "/api/handoffs?sid=$2&limit=50" 2>/dev/null | jq -r --arg id "$1" 'first(.[] | select(.id == $id)) | [.status, (.detail // "")] | @tsv'
+  agent_state "/api/handoffs?sid=$2&limit=50" 2>/dev/null | jq -r --arg id "$1" 'first(.[] | select(.id == $id)) | [.status, (.detail // ""), (.to.session // "")] | join("\u001f")'
 }
 
 # The transcript of a session id, id prefix or tmux target.
@@ -381,14 +381,14 @@ cmd_fresh() {
 # that came along put in, then omo starts on the handoff. A move cancelled meanwhile is left alone, and one that finds
 # this machine full goes back to queued.
 deliver_work() {
-  local record=$1 id machine from name branch repo worktree checkout cwd capacity incoming status detail prompt tasks client kind
+  local record=$1 id machine from name branch repo worktree checkout cwd capacity incoming status detail prompt tasks client kind pane
   id=$(jq -r .id <<<"$record")
   machine=$(self_machine)
   move_failed() {
     update_handoff "$record" '.status = "failed" | .detail = $d' --arg d "$1"
     die "$1"
   }
-  IFS=$'\t' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$record")")"
+  IFS=$'\x1f' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$record")")"
   if [[ $status == cancelled ]]; then
     update_handoff "$record" '.status = "cancelled"'
     return 0
@@ -427,7 +427,7 @@ deliver_work() {
   fi
   [[ -d $cwd ]] || cwd=$worktree
   # Checked again: making the workspace can take a while, and the source gives up after three minutes.
-  IFS=$'\t' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$record")")"
+  IFS=$'\x1f' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$record")")"
   if [[ $status == cancelled ]]; then
     update_handoff "$record" '.status = "cancelled"'
     return 0
@@ -440,9 +440,10 @@ deliver_work() {
     prompt+=" The work covers Studio task(s) $tasks: before changing anything, run \`omo-work bind ${tasks%% *}${client:+ $client}$([[ $kind == in-house ]] && echo ' --in-house')\`."
   fi
   prompt+=$'\n\nIts handoff:\n\n'"$(jq -r 'if (.summary // "") == "" then "(none was written; start from the end of its transcript)" else .summary end' <<<"$record")"
-  launch "$cwd" "" "${name:-moved}" "$id" --name "${name:-moved}" -- "[Handoff $id from $from] $prompt" >/dev/null ||
+  pane=$(launch "$cwd" "" "${name:-moved}" "$id" --name "${name:-moved}" -- "[Handoff $id from $from] $prompt") ||
     move_failed "couldn't open a tmux window on $machine"
-  update_handoff "$record" '.status = "delivered"'
+  # The tmux session it is in, so the machine it came from can show it in Herdr.
+  update_handoff "$record" '.status = "delivered" | .to.session = $s' --arg s "$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null)"
 }
 
 # Carries out a handoff on the machine it is for. Safe to repeat: agent-state hands the
@@ -575,14 +576,18 @@ copy_env_to() {
 # fails says why and this session stays; one silent for three minutes gets the move cancelled for good, so a late
 # delivery can't start a second session on the same branch.
 wait_for_move() {
-  local record=$1 sid=$2 file=$3 to=$4 id status detail i
+  local record=$1 sid=$2 file=$3 to=$4 id status detail i session
   id=$(jq -r .id <<<"$record")
   for ((i = 0; i < 36; i++)); do
     sleep 5
-    IFS=$'\t' read -r status detail <<<"$(move_status "$id" "$sid")"
+    IFS=$'\x1f' read -r status detail session <<<"$(move_status "$id" "$sid")"
     case $status in
       delivered | taken)
         cmd_file "$sid" --reason "moved to $to" --session-file "$file"
+        # Herdr here opens spaces by itself only for this machine's sessions, so it is shown the moved one.
+        if [[ -n $session ]] && pgrep -x Herdr >/dev/null; then
+          ("$HOME/.local/bin/omo-status" spaces --only "$(hc_machine "$to")/$session" >/dev/null 2>&1 &)
+        fi
         if is_live "$sid"; then write_request "$sid" '{"action":"quit"}'; fi
         echo "moved to $to: this session is filed in the library and closes"
         return 0
@@ -603,7 +608,7 @@ cancel_move() {
   local id=$1 latest status
   latest=$(latest_handoff "$id")
   [[ -n $latest ]] || die "no move $id on this machine"
-  IFS=$'\t' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$latest")")"
+  IFS=$'\x1f' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$latest")")"
   status=${status:-$(jq -r .status <<<"$latest")}
   [[ $status == queued || $status == sent ]] || die "move $id is $status; only a queued or sent move can be cancelled"
   # No detail: a cancelled move with one is a move that timed out, which Herdr's queue shows as failed.
