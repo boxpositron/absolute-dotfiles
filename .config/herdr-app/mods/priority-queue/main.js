@@ -66,6 +66,8 @@ const KINDS = {
   reminder: { label: "DUE", tone: "blocked", rank: 2 },
   move: { label: "MOVE FAILED", tone: "ansi1", rank: 2 },
   stalled: { label: "STALLED", tone: "blocked", rank: 2 },
+  request: { label: "REQUEST", tone: "accent", rank: 2 },
+  grant: { label: "GRANT", tone: "done", rank: 1 },
 };
 const GENERIC = new Set(["bun", "node", "omo", "zsh", "bash", "fish", "sh", "mosh-client", "ssh"]);
 // A reply longer than this is cut: shared values are kept on disk.
@@ -295,6 +297,8 @@ export default class PriorityQueue extends View {
       this.etag = null;
       this.handoffs = [];
       this.handoffEtag = null;
+      this.requests = [];
+      this.grants = [];
       this.localMachine = null;
       this.moveProblem = null;
       this.problem = null;
@@ -355,7 +359,7 @@ export default class PriorityQueue extends View {
 
   publish(queue) {
     const studio = this.due?.problem ? `Studio reminders may be missing: ${this.due.problem}` : null;
-    const next = { items: queue, problem: [this.problem, this.moveProblem, studio].filter(Boolean).join("\n\n") || null };
+    const next = { items: queue, problem: [this.problem, this.moveProblem, this.requestProblem, studio].filter(Boolean).join("\n\n") || null };
     if (JSON.stringify(shared("omo.queue") ?? null) !== JSON.stringify(next)) setShared("omo.queue", next);
     this.steer(queue);
   }
@@ -367,6 +371,7 @@ export default class PriorityQueue extends View {
     await this.matchSessions(panes);
     await this.readSessions();
     await this.readHandoffs();
+    await this.readRequests();
     // omo-status sets a pane working the moment its question is answered; agent-state takes a few seconds more to
     // hear it, and holds the session blocked on the question until then. So a block that began before your last
     // answer to the session raises no card, and its questions from before then make no other card a question: the
@@ -439,6 +444,21 @@ export default class PriorityQueue extends View {
         machine: s.machine, at: s.machine, sid: s.sid, name: s.name || s.project || "omo session",
         session: target?.split(":")[0] ?? null, tmux: target, host: s.host ?? null,
         since: s.stalled.since, looking: false,
+      });
+    }
+    // A session asking a machine to run a check (omo-assistant's machine requests), and the run grants David gave.
+    const sessionName = (sid, project) => bySid.get(sid)?.name || project || sid.slice(0, 8);
+    for (const r of this.requests) {
+      if (r.state !== "pending") continue;
+      items.push({
+        key: `request|${r.id}`, kind: "request", request: r, machine: r.requester.machine === this.localMachine ? "" : r.requester.machine,
+        at: r.requester.machine, sid: r.requester.sid, name: sessionName(r.requester.sid, r.requester.project), since: r.at, looking: false,
+      });
+    }
+    for (const g of this.grants) {
+      items.push({
+        key: `grant|${g.id}`, kind: "grant", grant: g, machine: g.machine === this.localMachine ? "" : g.machine,
+        at: g.machine, sid: g.sid, name: sessionName(g.sid, null), since: g.at, looking: false,
       });
     }
     items.push(...(await this.readReminders()));
@@ -529,6 +549,53 @@ export default class PriorityQueue extends View {
     } catch (e) {
       this.moveProblem = `Move failures may be missing: ${e?.message ?? e}`;
     }
+  }
+
+  // Pending machine requests and live grants, which agent-state reads from the board hub. Until they have been read once
+  // (a hub without requests, an agent-state without the route), a failure says nothing.
+  async readRequests() {
+    try {
+      const r = await exec("curl", ["-s", "-m", "8", `${AGENT_STATE}/api/requests?state=pending`]);
+      let body = null;
+      try { body = JSON.parse(r.stdout); } catch {}
+      if (r.code !== 0 || !body || body.error) throw new Error(body?.error ?? `agent-state didn't answer (${r.code})`);
+      this.requests = body.requests ?? [];
+      this.grants = body.grants ?? [];
+      this.requestsRead = true;
+      this.requestProblem = null;
+    } catch (e) {
+      this.requestProblem = this.requestsRead ? `Machine requests may be missing: ${e?.message ?? e}` : null;
+    }
+  }
+
+  // Settles a request (approve, deny, grant for minutes or null for no limit) or revokes a grant, through agent-state.
+  // The card goes on the next read, which this starts.
+  settle(it, action, minutes, cx) {
+    if (this.working.has(it.key)) return;
+    const doing = { approve: "Approving", deny: "Denying", grant: "Allowing", revoke: "Revoking" }[action];
+    this.working.set(it.key, doing);
+    this.status.delete(it.key);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const revoke = action === "revoke";
+      const args = ["-s", "-m", "15", "-X", revoke ? "DELETE" : "POST", "-H", "content-type: application/json",
+        "-H", `x-agent-state-intent: ${revoke ? "revoke" : "settle"}`];
+      if (!revoke) args.push("--data-binary", JSON.stringify(action === "grant" ? { action, minutes } : { action }));
+      const url = revoke ? `${AGENT_STATE}/api/grants/${it.grant.id}` : `${AGENT_STATE}/api/requests/${it.request.id}`;
+      const r = await exec("curl", [...args, url]).catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+      let res = null;
+      try { res = JSON.parse(r.stdout); } catch {}
+      this.working.delete(it.key);
+      if (res && !res.error) {
+        this.unpin(it.key);
+        this.refresh(cx);
+      } else {
+        const message = res?.error ?? (r.stderr.trim() || "agent-state didn't answer");
+        this.status.set(it.key, message);
+        notify({ title: `${doing} failed`, body: message, level: "error" });
+      }
+      cx.notify();
+    });
   }
 
   // Shows the column for a card it hasn't shown before; hides it when the last card goes.
@@ -639,6 +706,19 @@ export default class PriorityQueue extends View {
   // The box's text, with the card's picks when it has any: the picks first, the text as a comment on them.
   sendTyped(cx) {
     const it = (shared("omo.queue")?.items ?? []).find((x) => x.key === this.replyTo);
+    // On a request card the box takes how many minutes its grant lasts.
+    if (it?.kind === "request") {
+      const minutes = Number(this.input.value().trim());
+      if (!(minutes > 0)) {
+        this.status.set(it.key, "Type the minutes as a number, then Enter");
+        cx.notify();
+        return;
+      }
+      this.settle(it, "grant", minutes, cx);
+      this.input.set_value("");
+      this.replyTo = null;
+      return;
+    }
     const text = this.input.value().trim(), picks = it ? this.answerOf(it) : "";
     if (!it || !(text || picks)) return;
     this.reply(it, picks && text ? `${picks}\n\nComment: ${text}` : picks || text, cx);
@@ -739,6 +819,11 @@ export default class PriorityQueue extends View {
         .child(div().text_size(12.5).line_height(1.4).text_color(t.foreground).child(reason));
     }
     if (it.kind === "reminder") return this.reminderBody(t, it);
+    if (it.kind === "request") return this.requestBody(t, it);
+    if (it.kind === "grant") {
+      const g = it.grant, until = g.until ? `until ${new Date(g.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "until the session ends";
+      return div().text_size(12.5).line_height(1.4).text_color(t.foreground).child(`Its run requests to ${g.target} go through without asking, ${until}.`);
+    }
     if (it.kind === "input" || (it.kind === "blocked" && it.questions?.length)) {
       const qs = it.questions?.length ? it.questions : [{ question: it.msg.replace(/^Needs your input:\s*/, "") || "It's waiting for you.", options: [] }];
       const answer = this.answerOf(it);
@@ -761,6 +846,40 @@ export default class PriorityQueue extends View {
         .hover((s) => s.text_color(t.foreground))
         .on_click((_e, cx) => { open ? this.expanded.delete(it.key) : this.expanded.add(it.key); cx.notify(); })
         .child(open ? "\u25b4 SUMMARY ONLY" : "\u25be FULL REPLY")));
+  }
+
+  // A request: who asks which machine to run what, exactly, and against which commit.
+  requestBody(t, it) {
+    const r = it.request, kind = { run: "a command", attended: "a command you attend there", task: "an agent task" }[r.kind];
+    const repo = r.repo
+      ? `${r.repo.url.replace(/^.*[:/]([^/:]+\/[^/]+?)(?:\.git)?$/, "$1")}${r.repo.branch ? ` ${r.repo.branch}` : ""} at ${r.repo.commit.slice(0, 9)}${r.repo.path ? `, in ${r.repo.path}` : ""}`
+      : "No repository: it runs in the home folder";
+    const limit = r.kind === "task" ? "" : `, for up to ${Math.max(1, Math.round((r.timeout ?? 120) / 60))} min`;
+    return v_flex().gap(8)
+      .child(div().text_size(12.5).line_height(1.4).text_color(t.foreground).child(`${r.requester.machine} asks ${r.target} to run ${kind}${limit}:`))
+      .child(this.markdown(t, `req-${it.key}`, "```\n" + (r.command ?? r.prompt ?? "") + "\n```"))
+      .child(div().font_family(mono()).text_size(10.5).text_color(t.dim).child(repo));
+  }
+
+  // Approve or deny; a run request can also allow the session's later run requests to that machine for a while (30
+  // minutes, 2 hours, minutes typed in the box) or with no time limit. A grant's card revokes it.
+  requestActions(t, it) {
+    const busy = this.working.get(it.key), st = this.status.get(it.key);
+    const allow = (label, minutes, tip) => this.button(t, `allow-${minutes ?? "open"}-${it.key}`, label, "clock", tip, (cx) => this.settle(it, "grant", minutes, cx));
+    return v_flex().gap(6).pt(2)
+      .when(!busy && it.kind === "request", (el) => el
+        .child(h_flex().flex_wrap().gap(6).items_center()
+          .child(this.button(t, `approve-${it.key}`, "APPROVE", "check", "Run it this once", (cx) => this.settle(it, "approve", null, cx), t.done))
+          .child(this.button(t, `deny-${it.key}`, "DENY", "x", "Refuse it; the session is told", (cx) => this.settle(it, "deny", null, cx), t.ansi1)))
+        .when(it.request.kind === "run", (el) => el.child(h_flex().flex_wrap().gap(6).items_center()
+          .child(allow("ALLOW 30M", 30, "Run it, and let this session's run requests to this machine through for 30 minutes"))
+          .child(allow("ALLOW 2H", 120, "Run it, and let this session's run requests to this machine through for 2 hours"))
+          .child(this.button(t, `allow-set-${it.key}`, "ALLOW SET\u2026", "clock", "Type how many minutes, then Enter", (cx) => this.openReply(it, cx)))
+          .child(allow("NO LIMIT", null, "Run it, and let this session's run requests to this machine through until the session ends")))))
+      .when(!busy && it.kind === "grant", (el) => el.child(h_flex().gap(6)
+        .child(this.button(t, `revoke-${it.key}`, "REVOKE", "x", "End it: this session's run requests wait for you again", (cx) => this.settle(it, "revoke", null, cx), t.ansi1))))
+      .when(Boolean(busy), (el) => el.child(div().font_family(mono()).text_size(10.5).text_color(t.working).child(`${busy}\u2026`)))
+      .when(Boolean(st) && !busy, (el) => el.child(div().min_w(0).truncate().font_family(mono()).text_size(10.5).text_color(t.ansi1).tooltip(st).child(st)));
   }
 
   button(t, id, label, icon, tip, onClick, tone) {
@@ -851,6 +970,7 @@ export default class PriorityQueue extends View {
   actions(t, it) {
     if (it.kind === "move" || it.kind === "stalled") return this.moveActions(t, it);
     if (it.kind === "reminder") return this.reminderActions(t, it);
+    if (it.kind === "request" || it.kind === "grant") return this.requestActions(t, it);
     const st = this.status.get(it.key), held = this.answered.has(it.key);
     const canReply = Boolean(it.sid && it.at) && it.board !== false && !held;
     const options = Boolean(it.questions?.some((q) => q.options?.length));

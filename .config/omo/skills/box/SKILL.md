@@ -1,6 +1,6 @@
 ---
 name: box
-description: Use when a session on the Mac takes on work expected to run for hours (a ulw-loop, a goal with several verify-and-fix rounds, an overnight watcher or job, a long test matrix, migration or backfill), or when David asks to move a session to the box or bring it back. Offers once to move the work to the box and moves only on a yes, with /box.
+description: Use when a session on the Mac takes on work expected to run for hours (a ulw-loop, a goal with several verify-and-fix rounds, an overnight watcher or job, a long test matrix, migration or backfill), or when David asks to move a session to the box or bring it back, or when work on the box needs something checked on the Mac. Offers once to move the work to the box and moves only on a yes, with /box; a check on the Mac is a request, never a move.
 ---
 
 # box
@@ -29,6 +29,16 @@ When the box is full the move queues: this session keeps working here, and when 
 ## On the box
 
 A session started by a move has no dependencies installed yet, and binds the Studio tasks the handoff names before changing anything. Work usually finishes there: commit, push, a PR, `owt done`. `/box` from there brings it back to the machine it came from.
+
+## Test on the Mac
+
+A check that needs the Mac (its apps and system extensions, a `sudo` prompt, the browser David is signed into, Xcode or a simulator, launchd) is a request, not a move: never move the session for it, and never use omo's own device relay. Commit first, since the request runs against your pushed commit, then call the `board` tool with action `ask` and `machine: mac`:
+
+- `kind: run` with `command`: a command that prints what you need. Files it writes to `$BOARD_OUT` (screenshots, logs) come back with the result.
+- `kind: attended` with `command`: for `sudo` or a system dialog. It opens in a window on the Mac that David watches and answers.
+- `kind: task` with `prompt`: an agent on the Mac checks something interactively (the app, the signed-in browser) and reports, with screenshots.
+
+David approves each request in Herdr's queue or on Telegram, and can let a session's run requests through for a while. It runs in a throwaway checkout of your commit on the Mac, with the Mac's own `.env` files. Say exactly what to check: that is what David reads before approving. Then keep working or end your turn: the result arrives as a message (`board` action `result` with `wait` blocks for a short run).
 
 ## From outside the session
 
