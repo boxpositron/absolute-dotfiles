@@ -263,7 +263,9 @@ ask_to_move() {
 omo_command() {
   local command=omo arg
   for arg in "$@"; do command+=" $(printf '%q' "$arg")"; done
-  printf '%s\n' "$command; exec ${SHELL:-/bin/sh} -l"
+  # A shell is left in the pane when omo ends, unless the session moved to another machine (@omo_moved): then the
+  # window goes with it.
+  printf '%s\n' "$command; [ \"\$(tmux show-options -pqv @omo_moved 2>/dev/null)\" = 1 ] || exec ${SHELL:-/bin/sh} -l"
 }
 
 # A new tmux window running omo, left in the background. Prints its pane.
@@ -600,7 +602,7 @@ copy_env_to() {
 # fails says why and this session stays; one silent for three minutes gets the move cancelled for good, so a late
 # delivery can't start a second session on the same branch.
 wait_for_move() {
-  local record=$1 sid=$2 file=$3 to=$4 id status detail i session
+  local record=$1 sid=$2 file=$3 to=$4 id status detail i session pane
   id=$(jq -r .id <<<"$record")
   for ((i = 0; i < 36; i++)); do
     sleep 5
@@ -608,6 +610,8 @@ wait_for_move() {
     case $status in
       delivered | taken)
         cmd_file "$sid" --reason "moved to $to" --session-file "$file"
+        pane=$(pane_of "$sid")
+        [[ -z $pane ]] || tmux set-option -p -t "$pane" @omo_moved 1
         # Herdr here opens spaces by itself only for this machine's sessions, so it is shown the moved one.
         if [[ -n $session ]] && pgrep -x Herdr >/dev/null; then
           ("$HOME/.local/bin/omo-status" spaces --only "$(hc_machine "$to")/$session" >/dev/null 2>&1 &)
