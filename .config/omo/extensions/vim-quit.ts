@@ -12,9 +12,15 @@
 // (`omo-sessions file`) and quits, as is a done in a workspace that can't be finished yet. On hold it stays open.
 // `SQ: ready`, from before done and park, still finishes a merged workspace and parks anything else.
 //
+// :box [machine] (or /box) moves the session's work to another machine (.config/omo/prompts/box.md): it writes a
+// handoff and runs `omo-sessions move --self`, which pushes the branch and waits for a session there to start. Its
+// verdict is `BOX: moved <machine>` (omo-sessions files this session and asks it to quit), `BOX: queued <machine>`
+// (full there, so this session keeps working) or `BOX: hold <reason>`.
+//
 // `omo-sessions` asks a session to quit (park, nightly idle close), to quit so it can be restarted
-// (reboot), or to take a task handed over from another session, by writing requests/<session id>.json
-// in its state folder. A session that starts leaves the library, however it was reopened.
+// (reboot), to take a task handed over from another session, or to move to another machine (a Board action, or a
+// slot freeing for a queued move), by writing requests/<session id>.json in its state folder. A session that starts
+// leaves the library, however it was reopened.
 import type { ExtensionAPI } from "@code-yeongyu/senpi";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
 import { execFile } from "node:child_process";
@@ -28,7 +34,7 @@ const REQUESTS = join(STATE, "requests");
 const OMO_SESSIONS = join(homedir(), ".local/bin/omo-sessions");
 const OWT = join(homedir(), ".local/bin/owt");
 
-type Request = { action: "quit" | "reboot" | "message"; text?: string; handoff?: string; from?: string };
+type Request = { action: "quit" | "reboot" | "message" | "move"; text?: string; handoff?: string; from?: string; to?: string };
 
 function omoSessions(args: string[]): Promise<void> {
 	return new Promise((resolve) => {
@@ -63,18 +69,27 @@ function lastAssistantText(messages: unknown): string {
 }
 
 type Verdict = { kind: "done" | "park" | "hold" | "ready"; reason: string };
+type BoxVerdict = { kind: "moved" | "queued" | "hold"; reason: string };
+
+const lastLine = (text: string) => text.trim().split("\n").at(-1)?.trim() ?? "";
 
 // The checklist's verdict: its last non-empty line, `SQ: done`, `SQ: park <open items>` or `SQ: hold <reason>`.
 function verdict(text: string): Verdict | undefined {
-	const last = text.trim().split("\n").at(-1)?.trim() ?? "";
-	const match = /^`?SQ:\s*(done|park|hold|ready)\b\s*(.*?)`?$/i.exec(last);
+	const match = /^`?SQ:\s*(done|park|hold|ready)\b\s*(.*?)`?$/i.exec(lastLine(text));
 	return match ? { kind: match[1].toLowerCase() as Verdict["kind"], reason: match[2] } : undefined;
+}
+
+// /box's verdict, its last non-empty line: `BOX: moved <machine>`, `BOX: queued <machine> <place>` or `BOX: hold <reason>`.
+function boxVerdict(text: string): BoxVerdict | undefined {
+	const match = /^`?BOX:\s*(moved|queued|hold)\b\s*(.*?)`?$/i.exec(lastLine(text));
+	return match ? { kind: match[1].toLowerCase() as BoxVerdict["kind"], reason: match[2] } : undefined;
 }
 
 export default function (pi: ExtensionAPI) {
 	let unsubscribe: (() => void) | undefined;
 	let watcher: FSWatcher | undefined;
 	let safeQuit = false;
+	let boxing = false;
 	let lastText = "";
 
 	pi.on("session_start", (_event, ctx) => {
@@ -98,6 +113,14 @@ export default function (pi: ExtensionAPI) {
 				const framed = request.handoff ? `[Handoff ${request.handoff} from ${request.from ?? "another session"}] ${request.text}` : request.text;
 				pi.sendUserMessage(framed, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
 				if (request.handoff) void omoSessions(["taken", request.handoff, sid]);
+			} else if (request.action === "move") {
+				// After the turn under way, if any: the move commits and pushes the work as it is then.
+				boxing = true;
+				ctx.ui.notify(`Moving this session${request.to ? ` to ${request.to}` : ""} once it is idle`, "info");
+				pi.sendUserMessage(request.to ? `/box ${request.to}` : "/box", {
+					expandPromptTemplates: true,
+					...(ctx.isIdle() ? {} : { deliverAs: "followUp" as const }),
+				});
 			}
 		};
 
@@ -114,6 +137,12 @@ export default function (pi: ExtensionAPI) {
 				// The Enter goes on to the editor, which submits /sq; the input handler below marks the safe quit.
 				ctx.ui.setEditorText("/sq");
 				ctx.ui.notify("Safe quit: syncing this session, then closing it", "info");
+				return undefined;
+			}
+			const box = /^:box(?:\s+(\S+))?$/i.exec(ctx.ui.getEditorText().trim());
+			if (box) {
+				ctx.ui.setEditorText(box[1] ? `/box ${box[1]}` : "/box");
+				ctx.ui.notify(`Moving this session${box[1] ? ` to ${box[1]}` : ""}: handoff, push, then a session there`, "info");
 				return undefined;
 			}
 			return undefined;
@@ -137,6 +166,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("input", (event) => {
 		if (event.source === "interactive" && event.text.trim() === "/sq") safeQuit = true;
+		if (event.source === "interactive" && /^\/box(\s|$)/.test(event.text.trim())) boxing = true;
 		return { action: "continue" };
 	});
 
@@ -145,6 +175,16 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_settled", async (_event, ctx) => {
+		if (boxing && ctx.isIdle()) {
+			// A move closes the session itself (omo-sessions files it and writes a quit request), so this only reports.
+			boxing = false;
+			const result = boxVerdict(lastText);
+			if (!result) ctx.ui.notify("The move stopped before it finished; the session stays", "warning");
+			else if (result.kind === "moved") ctx.ui.notify(`Moved to ${result.reason}: this session closes`, "info");
+			else if (result.kind === "queued") ctx.ui.notify(`Move queued (${result.reason}): this session keeps working until a slot frees`, "info");
+			else ctx.ui.notify(`The move is holding: ${result.reason || "see the last message"}`, "warning");
+			return;
+		}
 		if (!safeQuit || !ctx.isIdle()) return;
 		safeQuit = false;
 		const result = verdict(lastText);

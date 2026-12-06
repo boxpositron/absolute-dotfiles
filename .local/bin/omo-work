@@ -33,6 +33,8 @@
 #        omo-work posted [<task id>]       (marks this session's logged time as posted: all of
 #                                           it, or one task's)
 #        omo-work report [<client>]        (logged time by client and task)
+#        omo-work client [<folder>]        ("<client>\t<billed|in-house>" for the code in a folder, by default
+#                                           this one; fails outside clients' code)
 # bind, status and posted find the session in $PI_SESSION_ID, which omo sets.
 #
 # State in ~/.local/state/omo-work: log.tsv, one stretch per line
@@ -326,6 +328,9 @@ case ${1:-} in
     else
       echo "omo-work: nothing waiting to be posted"
     fi
+    ;;
+  client)
+    classify "${2:-$PWD}" || exit 1
     ;;
   report)
     [[ -s $log ]] || { echo "omo-work: nothing logged yet"; exit 0; }

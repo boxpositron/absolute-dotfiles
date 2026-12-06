@@ -6,8 +6,14 @@
 # agent-state's collector reads library.json and handoffs.jsonl from this machine's state
 # folder. vim-quit.ts (the omo extension) calls `file`, `unfile` and `taken`, and acts on
 # the requests written here. A handoff to another machine is recorded here, reaches that
-# machine through agent-state and is delivered by its collector with `deliver`.
+# machine through agent-state and is delivered by its collector with `deliver`. A move
+# (`move`) hands a session's work itself to another machine: pushed as a branch, picked up
+# there in a workspace, queued while that machine is full.
 set -u
+
+# The agent-state collector runs this from launchd or systemd, without the login shell's environment. tea, git's
+# credential helper for Gitea, finds its login under XDG_CONFIG_HOME, so a move or delivery started there needs it.
+export XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$HOME/.bun/bin:$PATH"
 
 # Run outside tmux with no UTF-8 locale, tmux prints control characters as "_".
@@ -50,6 +56,13 @@ omo-sessions: closed sessions, and work passed between sessions
                                time), then the session parks once its turn ends, unless --stay
   handoff [--on <machine>] [--cwd <dir>] <session|new> <task...>
                                Give a task to a running session, or to a new one
+  move [--to <machine>] <session>
+  move --self [--to <machine>] < handoff
+  move --cancel <handoff id>
+                               Move a session's work to another machine. A live session is asked to
+                               move itself (/box); a parked one moves now. The work goes as a pushed
+                               branch; a full machine queues it while the session keeps working.
+                               --self is the session's own run, its handoff on standard input
   start [--tmux <session>] [--cwd <dir>] <task...>
                                Start omo on a task in a new window of a tmux session (made if
                                missing), named after a random city; prints the pane
@@ -57,11 +70,12 @@ omo-sessions: closed sessions, and work passed between sessions
   resurrect [--dry-run]        Reopen the sessions that ended with an earlier tmux server (a logout,
                                reboot or crash), in their restored panes; tmux-resurrect runs it
   snapshot                     Note where each running session's pane is; each tmux-resurrect save runs it
-  boot                         Start tmux, which restores the last save; the login agent runs it
-  install                      Install that launchd agent, on a Mac
+  boot [--resurrect]           Start tmux, which restores the last save; the login job runs it
+                               (--resurrect then reopens the sessions a reboot ended, on Linux)
+  install                      Install the login job: a launchd agent on a Mac, a systemd user unit on Linux
 
 A session is an id, an id prefix or a tmux target. Machines are agent-state's names, such as mac.
-Called by other tools: file, unfile, taken, deliver, snapshot.
+Called by other tools: file, unfile, taken, deliver, release, snapshot.
 EOF
 }
 
@@ -80,6 +94,29 @@ self_machine() {
 }
 
 now_ms() { echo "$(($(date +%s) * 1000))"; }
+
+# This machine's agent-state, which sees every machine through its peers.
+agent_state_url=${AGENT_STATE_URL:-http://127.0.0.1:4747}
+agent_state() { curl -fsS --max-time 8 "$agent_state_url$1"; }
+
+# The hc machine that is agent-state's <machine>: the same name, or that name and a suffix.
+hc_machine() {
+  hc machine ls --json 2>/dev/null | jq -r --arg m "$1" 'first(.machines[] | select(.state == "connected" and (.name == $m or (.name | startswith($m + "-")))) | .name) // empty'
+}
+
+# Paths travel between machines under ~, since each machine's home is somewhere else.
+tilde() { if [[ $1 == "$HOME" || $1 == "$HOME"/* ]]; then printf '~%s\n' "${1#"$HOME"}"; else printf '%s\n' "$1"; fi; }
+untilde() { if [[ $1 == "~" || $1 == "~/"* ]]; then printf '%s\n' "$HOME${1:1}"; else printf '%s\n' "$1"; fi; }
+
+# What omo-work keeps about a session: its client, kind and bound tasks.
+work_state() { sed -n "s/^$2=//p" "${OMO_WORK_STATE:-$HOME/.local/state/omo-work}/sessions/$1" 2>/dev/null | head -n 1; }
+
+# Whether a machine's capacity (from agent-state) has room for a move: <counted> is 1 when the move is already one of
+# the pending moves it counts (sent, or released), and reasons matching <ignored> don't stand in the way.
+has_room() {
+  jq -e --argjson counted "$2" --arg ignored "$3" \
+    '(.slots == null or .used + .pending - $counted < .slots) and ([.reasons[] | select(test($ignored) | not)] | length == 0)' <<<"$1" >/dev/null
+}
 
 lock() {
   local tries=0
@@ -117,6 +154,20 @@ append_handoff() {
   lock
   printf '%s\n' "$1" >>"$handoffs"
   unlock
+}
+
+latest_handoff() { grep -F "\"id\":\"$1\"" "$handoffs" 2>/dev/null | tail -n 1; }
+
+# Writes <record> again, changed by the jq <filter> (which can use $now), with a new updatedAt.
+update_handoff() {
+  local record=$1 filter=$2
+  shift 2
+  append_handoff "$(jq -c --argjson now "$(now_ms)" "$@" "$filter | .updatedAt = \$now" <<<"$record")"
+}
+
+# A handoff's status as agent-state has it from both machines: status, then detail, tab-separated.
+move_status() {
+  agent_state "/api/handoffs?sid=$2&limit=50" 2>/dev/null | jq -r --arg id "$1" 'first(.[] | select(.id == $id)) | [.status, (.detail // "")] | @tsv'
 }
 
 # The transcript of a session id, id prefix or tmux target.
@@ -318,6 +369,75 @@ cmd_fresh() {
   launch "$cwd" "$(jq -r '.tmuxSession // empty' <<<"$entry")" "fresh ${name:-omo}" "$id" --name "${name:-omo} (fresh)" -- "$prompt"
 }
 
+# Picks up a session's work moved here (mode work): the repository is cloned to the same place under this home when
+# it is missing, the branch checked out (a new owt workspace, or the one already here brought level), the .env files
+# that came along put in, then omo starts on the handoff. A move cancelled meanwhile is left alone, and one that finds
+# this machine full goes back to queued.
+deliver_work() {
+  local record=$1 id machine from name branch repo worktree checkout cwd capacity incoming status detail prompt tasks client kind
+  id=$(jq -r .id <<<"$record")
+  machine=$(self_machine)
+  move_failed() {
+    update_handoff "$record" '.status = "failed" | .detail = $d' --arg d "$1"
+    die "$1"
+  }
+  IFS=$'\t' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$record")")"
+  if [[ $status == cancelled ]]; then
+    update_handoff "$record" '.status = "cancelled"'
+    return 0
+  fi
+  # A sent move is one of the pending ones this machine counts. Unreachable agent-state doesn't hold it up.
+  if capacity=$(agent_state "/api/machines/$machine/capacity") && ! has_room "$capacity" 1 'slots taken$|^not reporting$'; then
+    update_handoff "$record" '.status = "queued" | .detail = $d' --arg d "full at delivery: $(jq -r '.reasons | join("; ")' <<<"$capacity")"
+    return 0
+  fi
+  from=$(jq -r '(.from.name // .from.sid // "a session") + " on " + .from.machine' <<<"$record")
+  name=$(jq -r '.from.name // empty' <<<"$record")
+  branch=$(jq -r .work.branch <<<"$record")
+  repo=$(jq -r .work.repo <<<"$record")
+  worktree=$(untilde "$(jq -r .work.worktree <<<"$record")")
+  checkout=$(untilde "$(jq -r '.work.checkout // .work.worktree' <<<"$record")")
+  cwd=$(untilde "$(jq -r '.to.cwd // .work.worktree' <<<"$record")")
+  if [[ ! -e $checkout/.git ]]; then
+    mkdir -p "$(dirname "$checkout")"
+    detail=$(git clone -q "$repo" "$checkout" 2>&1) || move_failed "couldn't clone $repo on $machine: ${detail##*$'\n'}"
+  fi
+  if [[ $worktree == "$checkout" ]]; then
+    detail=$({ git -C "$checkout" fetch -q origin "$branch" && { git -C "$checkout" switch -q "$branch" 2>/dev/null || git -C "$checkout" switch -q -c "$branch" --track "origin/$branch"; } && git -C "$checkout" merge -q --ff-only "origin/$branch"; } 2>&1) ||
+      move_failed "couldn't check out $branch in $checkout on $machine: ${detail##*$'\n'}"
+  elif [[ -d $worktree ]]; then
+    detail=$({ git -C "$worktree" fetch -q origin "$branch" && git -C "$worktree" merge -q --ff-only "origin/$branch"; } 2>&1) ||
+      move_failed "the workspace $worktree on $machine has work $branch doesn't: ${detail##*$'\n'}"
+  else
+    detail=$(cd "$checkout" && "$HOME/.local/bin/owt" new --name "$(basename "$worktree")" --branch "$branch" --no-install --no-launch 2>&1) ||
+      move_failed "couldn't make the workspace on $machine: ${detail##*$'\n'}"
+    [[ -d $worktree ]] || move_failed "owt didn't make the workspace at $worktree on $machine"
+  fi
+  incoming=$state/incoming/$id
+  if [[ -d $incoming ]]; then
+    (cd "$incoming" && find . -type f | sed 's|^\./||' | while IFS= read -r file; do mkdir -p "$worktree/$(dirname "$file")" && mv -f "$file" "$worktree/$file"; done)
+    rm -rf "$incoming"
+  fi
+  [[ -d $cwd ]] || cwd=$worktree
+  # Checked again: making the workspace can take a while, and the source gives up after three minutes.
+  IFS=$'\t' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$record")")"
+  if [[ $status == cancelled ]]; then
+    update_handoff "$record" '.status = "cancelled"'
+    return 0
+  fi
+  prompt="This session carries on the work of ${name:-an omo session}, moved here from $(jq -r .from.machine <<<"$record"). The work is on branch $branch in this folder; a last commit \"WIP: moved to $machine\" may hold what wasn't committed yet. The earlier session's transcript stays on $(jq -r '.transcript.machine // .from.machine' <<<"$record") at $(jq -r '.transcript.path // "an unknown path"' <<<"$record"). Dependencies aren't installed here yet: install them before running anything that needs them."
+  tasks=$(jq -r '(.tasks // []) | join(" ")' <<<"$record")
+  if [[ -n $tasks ]]; then
+    client=$(jq -r '.client.name // empty' <<<"$record")
+    kind=$(jq -r '.client.kind // empty' <<<"$record")
+    prompt+=" The work covers Studio task(s) $tasks: before changing anything, run \`omo-work bind ${tasks%% *}${client:+ $client}$([[ $kind == in-house ]] && echo ' --in-house')\`."
+  fi
+  prompt+=$'\n\nIts handoff:\n\n'"$(jq -r 'if (.summary // "") == "" then "(none was written; start from the end of its transcript)" else .summary end' <<<"$record")"
+  launch "$cwd" "" "${name:-moved}" "$id" --name "${name:-moved}" -- "[Handoff $id from $from] $prompt" >/dev/null ||
+    move_failed "couldn't open a tmux window on $machine"
+  update_handoff "$record" '.status = "delivered"'
+}
+
 # Carries out a handoff on the machine it is for. Safe to repeat: agent-state hands the
 # same record back until this machine's own update reaches it.
 cmd_deliver() {
@@ -325,6 +445,10 @@ cmd_deliver() {
   id=$(jq -r '.id' <<<"$record") || die "not a handoff record"
   if [[ -f $handoffs ]] && grep -F "\"id\":\"$id\"" "$handoffs" | grep -Eq '"status":"(delivered|taken|failed)"'; then return 0; fi
   mode=$(jq -r '.to.mode' <<<"$record")
+  if [[ $mode == work ]]; then
+    deliver_work "$record"
+    return
+  fi
   spec=$(jq -r '.to.sid // empty' <<<"$record")
   task=$(jq -r '.task' <<<"$record")
   from=$(jq -r '(.from.name // .from.sid // "another session") + " on " + (.from.machine // "another machine")' <<<"$record")
@@ -390,6 +514,195 @@ cmd_handoff() {
     echo "handed off as $id"
   else
     echo "handed off as $id; $on's collector delivers it within a minute"
+  fi
+}
+
+# Where a move goes when --to isn't given: back to the machine the work came from, else the one machine with a slot
+# limit.
+default_target() {
+  local sid=$1 self from boxes
+  self=$(self_machine)
+  from=$(agent_state "/api/handoffs?sid=$sid&limit=50" 2>/dev/null | jq -r --arg sid "$sid" --arg self "$self" \
+    'first(.[] | select(.to.mode == "work" and .to.machine == $self and (.takenBy.sid == $sid or .to.sid == $sid)) | .from.machine) // empty')
+  if [[ -n $from ]]; then
+    printf '%s\n' "$from"
+    return
+  fi
+  boxes=$(agent_state /api/capacity | jq -r --arg self "$self" '.[] | select(.slots != null and .machine != $self) | .machine') ||
+    die "agent-state isn't answering at $agent_state_url"
+  [[ $(grep -c . <<<"$boxes") == 1 ]] || die "say where with --to <machine>${boxes:+ (machines with a slot limit: $(paste -sd ' ' - <<<"$boxes"))}"
+  printf '%s\n' "$boxes"
+}
+
+# The .env files the work needs (the ones owt copies into a new workspace) go straight to the target, into a folder
+# its delivery moves them from; never through git or agent-state. A target hc can't reach from here gets none.
+copy_env_to() {
+  local to=$1 top=$2 id=$3 remote rel count=0
+  remote=$(hc_machine "$to")
+  while IFS= read -r rel; do
+    if [[ -z $remote ]]; then
+      printf 'omo-sessions: %s is not an hc machine from here, so %s stays behind\n' "$to" "$rel" >&2
+      continue
+    fi
+    hc file write --on "$remote" ".local/state/omo-sessions/incoming/$id/$rel" <"$top/$rel" >/dev/null || return 1
+    count=$((count + 1))
+  done < <(cd "$top" && find . -maxdepth 3 -type f -name '.env*' ! -name '*.example' ! -name '*.sample' ! -name '*.template' \
+    ! -path '*/node_modules/*' ! -path './.git/*' | sed 's|^\./||')
+  ((count == 0)) || echo "copied $count .env file(s) to $to"
+}
+
+# Waits for the target to start the moved session, then files this one in the library and closes it. A target that
+# fails says why and this session stays; one silent for three minutes gets the move cancelled for good, so a late
+# delivery can't start a second session on the same branch.
+wait_for_move() {
+  local record=$1 sid=$2 file=$3 to=$4 id status detail i
+  id=$(jq -r .id <<<"$record")
+  for ((i = 0; i < 36; i++)); do
+    sleep 5
+    IFS=$'\t' read -r status detail <<<"$(move_status "$id" "$sid")"
+    case $status in
+      delivered | taken)
+        cmd_file "$sid" --reason "moved to $to" --session-file "$file"
+        if is_live "$sid"; then write_request "$sid" '{"action":"quit"}'; fi
+        echo "moved to $to: this session is filed in the library and closes"
+        return 0
+        ;;
+      failed) die "$to couldn't start it: ${detail:-no reason given}; this session stays" ;;
+      queued)
+        echo "$to filled up before it started (${detail:-full}): queued, and this session keeps working"
+        return 0
+        ;;
+      cancelled) die "the move was cancelled${detail:+: $detail}" ;;
+    esac
+  done
+  update_handoff "$record" '.status = "cancelled" | .detail = $d' --arg d "no answer from $to within 3 minutes"
+  die "no answer from $to within 3 minutes: the move is cancelled and this session stays"
+}
+
+cancel_move() {
+  local id=$1 latest status
+  latest=$(latest_handoff "$id")
+  [[ -n $latest ]] || die "no move $id on this machine"
+  IFS=$'\t' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$latest")")"
+  status=${status:-$(jq -r .status <<<"$latest")}
+  [[ $status == queued || $status == sent ]] || die "move $id is $status; only a queued or sent move can be cancelled"
+  update_handoff "$latest" '.status = "cancelled" | .detail = $d' --arg d "cancelled on $(self_machine)"
+  echo "cancelled move $id"
+}
+
+# Moves a session's work to another machine. A live session is asked to move itself, since it writes the handoff its
+# successor starts from (/box runs `move --self`, the handoff on standard input); a parked one moves now on its last
+# handoff. Its work is committed as "WIP: moved to <machine>" and pushed, and the record goes to agent-state, which
+# the target's collector delivers from. A full target queues it: the session keeps working until a slot frees.
+cmd_move() {
+  local to="" self_mode=0 spec="" cancel="" file sid name cwd machine top checkout branch remote client kind found capacity
+  local queued counted id summary record position
+  while (($#)); do
+    case $1 in
+      --to) to=${2:?--to needs a machine}; shift 2 ;;
+      --self) self_mode=1; shift ;;
+      --cancel) cancel=${2:?--cancel needs a handoff id}; shift 2 ;;
+      -*) die "unknown option $1 (see omo-sessions help)" ;;
+      *) spec=$1; shift ;;
+    esac
+  done
+  if [[ -n $cancel ]]; then
+    cancel_move "$cancel"
+    return
+  fi
+  if ((self_mode)) && [[ -z $spec ]]; then
+    file=${PI_SESSION_FILE:-}
+    if [[ ! -r $file && -n ${TMUX_PANE:-} ]]; then file=$(session_file "$TMUX_PANE"); fi
+  else
+    file=$(session_file "${spec:?which session? an id, an id prefix or a tmux target}") || die "no session matches $spec"
+  fi
+  [[ -r $file ]] || die "no session to move: run it in the session with --self, or name one"
+  sid=$(sid_of "$file")
+  name=$(session_name "$file")
+  cwd=$(session_cwd "$file")
+  machine=$(self_machine)
+  [[ -n $to ]] || to=$(default_target "$sid") || exit 1
+  [[ $to != "$machine" ]] || die "${name:-$sid} is on $machine already"
+  if ((!self_mode)) && is_live "$sid"; then
+    write_request "$sid" "$(jq -cn --arg to "$to" '{action: "move", to: $to}')"
+    echo "asked ${name:-$sid} to move to $to: it writes its handoff and moves"
+    return
+  fi
+  top=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || die "$cwd isn't in a git repository, so there is no work to move"
+  checkout=$(dirname "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)")
+  branch=$(git -C "$top" symbolic-ref --quiet --short HEAD) || die "$top has no branch checked out"
+  remote=$(git -C "$top" remote get-url origin 2>/dev/null) || die "$top has no origin remote to move the work through"
+  # The client omo-work recorded for the session, else the one whose code its folder is.
+  client=$(work_state "$sid" client)
+  kind=$(work_state "$sid" kind)
+  if [[ -z $client ]] && found=$("$HOME/.local/bin/omo-work" client "$cwd" 2>/dev/null); then
+    client=${found%%$'\t'*}
+    kind=${found#*$'\t'}
+  fi
+  if [[ -n $client ]] && grep -v '^#' "${OMO_BOX_DENY:-$HOME/.config/omo-work/box-deny}" 2>/dev/null | grep -qixF -- "$client"; then
+    die "$client's work stays on this machine (its name is in ~/.config/omo-work/box-deny)"
+  fi
+  capacity=$(agent_state "/api/machines/$to/capacity") || die "agent-state isn't answering at $agent_state_url, so the move can't check room on $to"
+  # A move already waiting for this session keeps its id, so it keeps its place in the queue.
+  # A move taken from the queue that fails is marked failed, so it isn't released again and Herdr shows why.
+  move_refused() {
+    [[ -z $queued ]] || update_handoff "$queued" '.status = "failed" | .detail = $d' --arg d "$1"
+    die "$1"
+  }
+  queued=$(grep -F "\"$sid\"" "$handoffs" 2>/dev/null | jq -sc --arg sid "$sid" \
+    'map(select(.from.sid == $sid and .to.mode == "work")) | group_by(.id) | map(max_by(.updatedAt)) | map(select(.status == "queued")) | first // empty')
+  id=$(jq -r '.id // empty' <<<"$queued")
+  id=${id:-$(new_id)}
+  summary=""
+  if ((self_mode)) && [[ ! -t 0 ]]; then summary=$(cat); fi
+  [[ -n $summary ]] || summary=$(handoff_text "$file")
+  record=$(jq -cn --arg id "$id" --argjson now "$(now_ms)" --arg queuedAt "$(jq -r '.at // empty' <<<"$queued")" \
+    --arg machine "$machine" --arg sid "$sid" --arg name "$name" --arg to "$to" --arg cwd "$(tilde "$top")${cwd#"$top"}" \
+    --arg repo "$remote" --arg branch "$branch" --arg worktree "$(tilde "$top")" --arg checkout "$(tilde "$checkout")" \
+    --arg tasks "$(work_state "$sid" tasks)" --arg client "$client" --arg kind "$kind" --arg file "$file" --arg summary "$summary" \
+    '{id: $id, at: (if $queuedAt == "" then $now else ($queuedAt | tonumber) end), updatedAt: $now,
+      from: ({machine: $machine, sid: $sid, name: $name} | with_entries(select(.value != ""))),
+      to: {machine: $to, cwd: $cwd, mode: "work"}, task: ("Carry on: " + (if $name == "" then $sid else $name end)), status: "sent",
+      work: {repo: $repo, branch: $branch, worktree: $worktree, checkout: $checkout},
+      tasks: ($tasks | split(" ") | map(select(. != ""))), transcript: {machine: $machine, path: $file}, summary: $summary}
+     + (if $client == "" then {} else {client: {name: $client, kind: $kind}} end)')
+  # A move released in the last five minutes is one of the pending moves its target counts.
+  counted=$(jq -r --argjson now "$(now_ms)" 'if (.releasedAt // 0) > $now - 300000 then 1 else 0 end' <<<"${queued:-null}")
+  if ! has_room "$capacity" "$counted" 'slots taken$'; then
+    append_handoff "$(jq -c '.status = "queued"' <<<"$record")"
+    position=$(jq -r --arg id "$id" '(.queued | index($id)) as $i | if $i == null then (.queued | length) + 1 else $i + 1 end' <<<"$capacity")
+    echo "$to is full ($(jq -r '.reasons | join("; ")' <<<"$capacity")): queued #$position; it moves when a slot frees, and this session keeps working"
+    return 0
+  fi
+  if [[ -n $(git -C "$top" status --porcelain) ]]; then
+    if ! { git -C "$top" add -A && git -C "$top" commit -q -m "WIP: moved to $to"; }; then move_refused "couldn't commit the work in $top"; fi
+  fi
+  git -C "$top" push -q -u origin "$branch" || move_refused "couldn't push $branch, so nothing moved"
+  copy_env_to "$to" "$top" "$id" || move_refused "couldn't copy the .env files to $to, so nothing moved"
+  append_handoff "$record"
+  echo "moving ${name:-$sid} to $to as $id; waiting for $to to start it (up to 3 minutes)"
+  wait_for_move "$record" "$sid" "$file" "$to"
+}
+
+# The collector's call when one of this machine's queued moves has room on its target now (agent-state's release
+# list). A live session is asked to move itself; a parked one moves in the background, since a move waits for its
+# target and the collector waits for this. Marked released, so agent-state holds the slot and doesn't ask again.
+cmd_release() {
+  local record=${1:?handoff record required} id latest sid to
+  id=$(jq -r .id <<<"$record") || die "not a handoff record"
+  latest=$(latest_handoff "$id")
+  # agent-state's copy is the newer one when the target found itself full and put the move back in the queue.
+  if [[ -z $latest ]] || (($(jq -r '.updatedAt // 0' <<<"$record") > $(jq -r '.updatedAt // 0' <<<"$latest"))); then latest=$record; fi
+  [[ $(jq -r '.status // empty' <<<"$latest") == queued ]] || return 0
+  # Asked again before agent-state has the release: the move under way is enough.
+  [[ $(jq -r --argjson now "$(now_ms)" '(.releasedAt // 0) > $now - 300000' <<<"$latest") == false ]] || return 0
+  sid=$(jq -r '.from.sid // empty' <<<"$latest")
+  to=$(jq -r .to.machine <<<"$latest")
+  update_handoff "$latest" '.releasedAt = $now'
+  if is_live "$sid"; then
+    write_request "$sid" "$(jq -cn --arg to "$to" '{action: "move", to: $to}')"
+  else
+    nohup "$0" move --to "$to" "$sid" >>"$state/moves.log" 2>&1 </dev/null &
   fi
 }
 
@@ -466,7 +779,7 @@ cmd_open() {
   if [[ $machine == "$(self_machine)" ]]; then
     pane=$("$0" "${args[@]}") || exit 1
   else
-    remote=$(hc machine ls --json | jq -r --arg m "$machine" 'first(.machines[] | select(.state == "connected" and (.name == $m or (.name | startswith($m + "-")))) | .name) // empty')
+    remote=$(hc_machine "$machine")
     [[ -n $remote ]] || die "$machine isn't connected"
     pane=$(hc exec --on "$remote" --timeout 25 sh -c 'exec "$HOME/.local/bin/omo-sessions" "$@"' omo-sessions "${args[@]}") || exit 1
   fi
@@ -645,13 +958,51 @@ cmd_resurrect() {
 # The launchd agent's job at login (`install`): starts the tmux server if none runs, so tmux-continuum restores the
 # last save and tmux-resurrect's restore hook runs `resurrect`. tmux starts through the login shell, so its panes get
 # what a terminal's shell has, and in session "0", which tmux-resurrect drops once it has restored the others.
+# On Linux, a server's tmux has no plugins to restore panes, so the systemd unit `install` writes runs it with
+# --resurrect, which reopens the sessions a reboot ended in new windows.
 cmd_boot() {
-  tmux list-sessions >/dev/null 2>&1 && return 0
-  "${SHELL:-/bin/zsh}" -lic 'tmux new-session -d' </dev/null >/dev/null 2>&1
+  local made=0
+  # has-session, not list-sessions: a server tmux.service keeps running with no sessions lists none and succeeds.
+  if ! tmux has-session >/dev/null 2>&1; then
+    "${SHELL:-/bin/zsh}" -lic 'tmux new-session -d' </dev/null >/dev/null 2>&1
+    made=1
+  fi
+  if [[ ${1:-} == --resurrect ]]; then
+    cmd_resurrect
+    # With no tmux-resurrect to drop it, the session made to start tmux goes once the reopened ones are there.
+    if ((made)) && (($(tmux list-sessions 2>/dev/null | grep -c .) > 1)); then tmux kill-session -t '=0' 2>/dev/null; fi
+  fi
+  return 0
+}
+
+install_systemd() {
+  local unit=$HOME/.config/systemd/user/omo-sessions-boot.service
+  mkdir -p "${unit%/*}" "$state"
+  cat >"$unit" <<UNIT
+[Unit]
+Description=Reopen the omo sessions a reboot ended
+After=tmux.service
+Wants=tmux.service
+
+[Service]
+Type=oneshot
+Environment=PATH=$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LANG=${LANG:-C.UTF-8}
+ExecStart=$HOME/.local/bin/omo-sessions boot --resurrect
+
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload && systemctl --user enable omo-sessions-boot.service >/dev/null &&
+    echo "omo-sessions: after a reboot, tmux starts and the sessions it ended reopen ($unit)"
 }
 
 cmd_install() {
-  [[ $(uname) == Darwin ]] || die "install sets up a launchd agent, for a Mac"
+  if [[ $(uname) == Linux ]]; then
+    install_systemd
+    return
+  fi
+  [[ $(uname) == Darwin ]] || die "install sets up a launchd agent on a Mac, or a systemd user unit on Linux"
   local label=local.omo-sessions-boot plist log=$state/boot.log
   plist="$HOME/Library/LaunchAgents/$label.plist"
   mkdir -p "$state" "${plist%/*}"
@@ -704,13 +1055,15 @@ case $command in
   open) cmd_open "$@" ;;
   later) cmd_later "$@" ;;
   handoff) cmd_handoff "$@" ;;
+  move) cmd_move "$@" ;;
+  release) cmd_release "$@" ;;
   start) cmd_start "$@" ;;
   title) cmd_title "$@" ;;
   hook) cmd_hook ;;
   deliver) cmd_deliver "$@" ;;
   snapshot) cmd_snapshot ;;
   resurrect) cmd_resurrect "$@" ;;
-  boot) cmd_boot ;;
+  boot) cmd_boot "$@" ;;
   install) cmd_install ;;
   help | -h | --help) usage ;;
   *)
