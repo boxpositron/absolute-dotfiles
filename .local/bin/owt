@@ -35,7 +35,7 @@ usage() {
 owt: Conductor-style git worktree workspaces for coding agents
 
 Usage (run from anywhere inside the repo):
-  owt new [ISSUE-1 ISSUE-2 ...] [--task <id>]... [--name <name>] [--base <ref>] [--no-ff] [--no-install] [--no-launch]
+  owt new [ISSUE-1 ISSUE-2 ...] [--task <id>]... [--name <name>] [--base <ref> | --branch <branch>] [--no-ff] [--no-install] [--no-launch]
         Create a workspace with a random city name (or <name>) at
         $OWT_ROOT/<repo>/<name> on placeholder branch feature/<name>, from the
         latest origin default branch (or <ref>). Fetches that branch and
@@ -50,6 +50,9 @@ Usage (run from anywhere inside the repo):
         --task <id> (repeatable) names Studio tasks the workspace covers, such as
         the tasks of the PRD requirements it builds: the agent reads them and
         binds its time to the first with omo-work, then to the next as it moves.
+        --branch <branch> makes the workspace on that branch as it is on origin
+        (or here), keeping its name, instead of a new feature/<name>: how a
+        session's work moved from another machine is picked up.
   owt open <name>      Open a tmux window (or Herdr space) running the agent in an existing workspace
   owt title <words>    Title the tmux windows and Herdr spaces and tabs of the workspace you are in
                        with one to three words naming the work (owt title imap timeouts).
@@ -282,6 +285,29 @@ ws_containers() {
       $2 != "" && ($2 == d || $2 == e || index($2, d "/") == 1 || index($2, e "/") == 1) { print $1 }' || true
 }
 
+# Docker compose projects started from a workspace, running or stopped, one name per line.
+ws_compose_projects() {
+  local real_dir
+  command -v docker >/dev/null || return 0
+  real_dir="$(cd "$1" && pwd -P)"
+  docker ps -a --format '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}' 2>/dev/null |
+    awk -F'\t' -v d="$real_dir" -v e="$1" '
+      $1 != "" && ($2 == d || $2 == e || index($2, d "/") == 1 || index($2, e "/") == 1) { print $1 }' | sort -u || true
+}
+
+# A finished workspace's compose projects go with it: their containers, the images they built and their volumes.
+# Left behind, every workspace that ever ran a stack keeps gigabytes of Docker disk.
+remove_ws_compose() {
+  local project
+  while read -r project; do
+    if docker compose -p "$project" down --rmi local --volumes --remove-orphans >/dev/null 2>&1; then
+      say "removed docker compose project $project (containers, built images, volumes)"
+    else
+      say "couldn't remove docker compose project $project; run: docker compose -p $project down --rmi local --volumes"
+    fi
+  done < <(ws_compose_projects "$1")
+}
+
 # Stops what still runs in a workspace before it goes: its processes get TERM, and KILL
 # if still there 5 seconds later; its docker compose containers are stopped.
 stop_ws() {
@@ -442,11 +468,12 @@ fast_forward_base() {
 }
 
 cmd_new() {
-  local issues=() tasks=() name="" base="" install=1 open=1 ff=1
+  local issues=() tasks=() name="" base="" existing="" install=1 open=1 ff=1
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --name) name="${2:-}"; [[ -n "$name" ]] || die "--name needs a value"; shift 2 ;;
       --base) base="${2:-}"; [[ -n "$base" ]] || die "--base needs a ref"; shift 2 ;;
+      --branch) existing="${2:-}"; [[ -n "$existing" ]] || die "--branch needs a branch"; shift 2 ;;
       --no-ff) ff=0; shift ;;
       --no-install) install=0; shift ;;
       --no-launch) open=0; shift ;;
@@ -467,12 +494,22 @@ cmd_new() {
     name="$(random_name)"
   fi
   dir="$(ws_dir "$name")"
-  branch="feature/$name"
-
-  base="${base:-$(default_base)}"
-  if [[ $ff -eq 1 ]]; then fast_forward_base "$root" "$base"; fi
+  [[ -z "$existing" || -z "$base" ]] || die "--branch takes the branch as it is; it doesn't go with --base"
   mkdir -p "$(dirname "$dir")"
-  git -C "$root" worktree add --no-track -b "$branch" "$dir" "$base"
+  if [[ -n "$existing" ]]; then
+    branch="$existing"
+    git -C "$root" fetch --quiet origin "$branch" || die "couldn't fetch $branch from origin"
+    if git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
+      git -C "$root" worktree add "$dir" "$branch"
+    else
+      git -C "$root" worktree add --track -b "$branch" "$dir" "origin/$branch"
+    fi
+  else
+    branch="feature/$name"
+    base="${base:-$(default_base)}"
+    if [[ $ff -eq 1 ]]; then fast_forward_base "$root" "$base"; fi
+    git -C "$root" worktree add --no-track -b "$branch" "$dir" "$base"
+  fi
 
   copy_env_files "$root" "$dir"
   link_memory "$dir"
@@ -861,6 +898,7 @@ cmd_done() {
   # Nothing started in the workspace keeps running once its folder is gone.
   cd "$root"
   stop_ws "$dir"
+  remove_ws_compose "$dir"
 
   if [[ $merged == yes && $remote_branch == yes ]]; then
     git -C "$root" push --quiet origin --delete "$branch" && say "deleted remote branch $branch"
