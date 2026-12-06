@@ -211,6 +211,9 @@ function planLine(r) {
 
 // The questions open in an agent-state session, each {header?, question, multiSelect?, options, askedAt, deadlineAt?,
 // required?} (older collectors leave the last two out).
+// Why a card offers no reply: the session isn't on the board hub, which every reply from here goes through.
+const offBoard = (it) => `This session on ${it.at} isn't on the board, so a reply from here can't reach it: answer it in its pane.`;
+
 const questionsOf = (d) => (d.openQuestions ?? []).flatMap((q) =>
   (q.items?.length ? q.items : q.questions.map((question) => ({ question, options: [] })))
     .map((item) => ({ ...item, askedAt: q.askedAt, deadlineAt: q.deadlineAt, required: q.required })));
@@ -395,12 +398,15 @@ export default class PriorityQueue extends View {
       if (!it.sid) continue;
       const activity = bySid.get(it.sid)?.lastActivity;
       let d = this.details.get(it.sid);
-      if (d?.activity !== activity) {
+      if (d?.activity !== activity || d.board === undefined) {
         const r = await sh("curl", ["-s", "-m", "5", `${AGENT_STATE}/api/sessions/${encodeURIComponent(it.at)}/${encodeURIComponent(it.sid)}`]);
         try {
           const full = JSON.parse(r.stdout);
           if (full?.sid) {
-            d = { activity, name: full.name ?? null, questions: questionsOf(full), reply: (full.lastReply?.text ?? "").slice(0, MAX_TEXT) };
+            // A reply goes through the board hub, which reaches only the sessions live on it (boardState): one on a
+            // machine not connected to the board takes no reply, so its card says so rather than failing on send.
+            d = { activity, name: full.name ?? null, questions: questionsOf(full), reply: (full.lastReply?.text ?? "").slice(0, MAX_TEXT),
+              board: full.boardState != null };
             this.details.set(it.sid, d);
           }
         } catch {}
@@ -408,7 +414,7 @@ export default class PriorityQueue extends View {
       if (d) {
         const before = answeredAt.get(it.sid) ?? 0;
         const questions = it.kind === "input" ? d.questions : d.questions.filter((q) => !(q.askedAt < before));
-        Object.assign(it, { name: d.name ?? it.name, questions, reply: d.reply, summary: summaryOf(d.reply) });
+        Object.assign(it, { name: d.name ?? it.name, questions, reply: d.reply, summary: summaryOf(d.reply), board: d.board });
       }
       // A question still open is what the card is about, whatever the pane says: omo-status can call a pane done
       // once its turn ends after asking without holding the turn, or a blocked session can be waiting on one.
@@ -693,7 +699,7 @@ export default class PriorityQueue extends View {
 
   question(t, it, q, qi, count) {
     const chosen = this.picks.get(it.key)?.[qi] ?? [];
-    const known = Boolean(it.sid && it.at), can = known && !this.answered.has(it.key);
+    const known = Boolean(it.sid && it.at) && it.board !== false, can = known && !this.answered.has(it.key);
     // One question with one answer sends on a click, unless the comment box is open to go with it.
     const now = count === 1 && !q.multiSelect && this.replyTo !== it.key;
     return v_flex().gap(6)
@@ -712,7 +718,7 @@ export default class PriorityQueue extends View {
               this.picks.set(it.key, { [qi]: [o.label] });
               this.reply(it, o.label, cx);
             }))
-          .when(!known, (el) => el.tooltip("agent-state doesn't know this session: answer it in its pane"))
+          .when(!known, (el) => el.tooltip(it.board === false ? offBoard(it) : "agent-state doesn't know this session: answer it in its pane"))
           .child(h_flex().gap(7).items_center()
             .when(!now, (el) => el.child(div().size(10).flex_none().rounded(this.hud ? 0 : q.multiSelect ? 2 : 5).border(1.5).border_color(on ? t.accent : t.dim).when(on, (e) => e.bg(t.accent))))
             .child(div().text_size(12.5).font_semibold().text_color(t.foreground).child(o.label)))
@@ -846,7 +852,7 @@ export default class PriorityQueue extends View {
     if (it.kind === "move" || it.kind === "stalled") return this.moveActions(t, it);
     if (it.kind === "reminder") return this.reminderActions(t, it);
     const st = this.status.get(it.key), held = this.answered.has(it.key);
-    const canReply = Boolean(it.sid && it.at) && !held;
+    const canReply = Boolean(it.sid && it.at) && it.board !== false && !held;
     const options = Boolean(it.questions?.some((q) => q.options?.length));
     return h_flex().gap(6).items_center().pt(2)
       .when(Boolean(it.pane || it.tmux), (el) => el.child(this.button(t, `go-${it.key}`, "GO TO", "terminal", "Show this pane in Herdr", (cx) => this.goTo(it, cx))))
@@ -855,6 +861,8 @@ export default class PriorityQueue extends View {
       .when(canReply, (el) => el.child(this.button(t, `reply-${it.key}`, options ? "COMMENT" : "REPLY", "square-pen",
         options ? "Add a comment to your picks, or type your own answer"
           : it.kind === "input" ? "Type your own answer" : "Send it a message: the next prompt, or a steer while it works", (cx) => this.openReply(it, cx))))
+      .when(Boolean(it.sid) && it.board === false && !st, (el) => el.child(div().min_w(0).truncate().font_family(mono()).text_size(10.5)
+        .text_color(t.dim).tooltip(offBoard(it)).child("Answer it in its pane")))
       .child(div().flex_1())
       .when(Boolean(st) && !held, (el) => el.child(div().min_w(0).truncate().font_family(mono()).text_size(10.5)
         .text_color(t.ansi1).tooltip(st).child(st)));
