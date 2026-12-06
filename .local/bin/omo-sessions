@@ -752,6 +752,8 @@ cmd_move() {
   # The tmux session it runs in here (a parked one: the one it was filed from). The target opens it in a tmux session of
   # the same name, so the name follows the work from machine to machine.
   pane=$(pane_of "$sid")
+  # --self runs in the session's own pane, which its hooks may not have tagged yet.
+  if ((self_mode)); then pane=${pane:-${TMUX_PANE:-}}; fi
   if [[ -n $pane ]]; then
     tsession=$(real_session "$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null)")
   else
