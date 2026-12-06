@@ -111,7 +111,16 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PA
 
 # Run from outside tmux with no UTF-8 locale (Herdr's panel, `hc exec`), tmux prints control
 # characters as "_", which destroys the tab and \x1f field separators used below.
-tmux() { command tmux -u "$@"; }
+# tmux 3.4 (Ubuntu 24.04's) prints the \x1f these formats separate fields with as the text \037; later ones don't.
+tmux() {
+  case ${1:-} in
+    list-* | ls | lsp | lsw | display-message | display | show-options | show | show-window-options | showw)
+      command tmux -u "$@" | sed 's/\\037/\x1f/g'
+      return "${PIPESTATUS[0]}"
+      ;;
+  esac
+  command tmux -u "$@"
+}
 
 # A pane whose tmux server lost the default socket to another server, which tmux-rehome then moved aside to
 # displaced-<time>-<server pid>, still reaches its own server: $TMUX names the socket's path and the server's pid,

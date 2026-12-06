@@ -17,13 +17,24 @@ export XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$HOME/.bun/bin:$PATH"
 
 # Run outside tmux with no UTF-8 locale, tmux prints control characters as "_".
-tmux() { command tmux -u "$@"; }
+# tmux 3.4 (Ubuntu 24.04's) prints the \x1f these formats separate fields with as the text \037; later ones don't.
+tmux() {
+  case ${1:-} in
+    list-* | ls | lsp | lsw | display-message | display | show-options | show | show-window-options | showw)
+      command tmux -u "$@" | sed 's/\\037/\x1f/g'
+      return "${PIPESTATUS[0]}"
+      ;;
+  esac
+  command tmux -u "$@"
+}
 
 state=${OMO_SESSIONS_DIR:-$HOME/.local/state/omo-sessions}
 library=$state/library.json
 handoffs=$state/handoffs.jsonl
 requests=$state/requests
 transcripts=${OMO_AGENT_DIR:-$HOME/.omo/agent}/sessions
+# omo's trust decisions, {"<folder>": true|false}: the nearest of a folder and those above it decides.
+trust_file=${OMO_AGENT_DIR:-$HOME/.omo/agent}/trust.json
 # The sessions running in tmux panes, so `resurrect` can reopen the ones a logout, reboot or crash ended: one
 # running/<session id>.json each, written by the omo extension omo-resurrect.ts when a session starts and removed
 # when it is closed on purpose. {sid, pid, cwd, sessionFile, name, pane, socket and server (the tmux server's socket
@@ -94,6 +105,17 @@ self_machine() {
 }
 
 now_ms() { echo "$(($(date +%s) * 1000))"; }
+
+is_trusted() {
+  [[ $(jq -r --arg p "$1" '[to_entries[] | select(.key as $k | $p == $k or ($p | startswith($k + "/")))] | max_by(.key | length) | .value // false' \
+    "$trust_file" 2>/dev/null) == true ]]
+}
+
+trust_folder() {
+  local tmp
+  tmp=$(mktemp) || return 1
+  { if [[ -s $trust_file ]]; then cat "$trust_file"; else echo '{}'; fi; } | jq --arg p "$1" '.[$p] = true' >"$tmp" && mv "$tmp" "$trust_file"
+}
 
 # This machine's agent-state, which sees every machine through its peers.
 agent_state_url=${AGENT_STATE_URL:-http://127.0.0.1:4747}
@@ -425,6 +447,8 @@ deliver_work() {
     (cd "$incoming" && find . -type f | sed 's|^\./||' | while IFS= read -r file; do mkdir -p "$worktree/$(dirname "$file")" && mv -f "$file" "$worktree/$file"; done)
     rm -rf "$incoming"
   fi
+  # Trusted where it came from, so trusted here: omo starts on the handoff instead of waiting at its trust prompt.
+  if [[ $(jq -r '.work.trusted // false' <<<"$record") == true ]] && ! is_trusted "$worktree"; then trust_folder "$worktree"; fi
   [[ -d $cwd ]] || cwd=$worktree
   # Checked again: making the workspace can take a while, and the source gives up after three minutes.
   IFS=$'\x1f' read -r status _ <<<"$(move_status "$id" "$(jq -r '.from.sid // empty' <<<"$record")")"
@@ -689,10 +713,11 @@ cmd_move() {
     --arg machine "$machine" --arg sid "$sid" --arg name "$name" --arg to "$to" --arg cwd "$(tilde "$top")${cwd#"$top"}" \
     --arg repo "$remote" --arg branch "$branch" --arg worktree "$(tilde "$top")" --arg checkout "$(tilde "$checkout")" \
     --arg tasks "$(work_state "$sid" tasks)" --arg client "$client" --arg kind "$kind" --arg file "$file" --arg summary "$summary" \
+    --argjson trusted "$(if is_trusted "$top"; then echo true; else echo false; fi)" \
     '{id: $id, at: (if $queuedAt == "" then $now else ($queuedAt | tonumber) end), updatedAt: $now,
       from: ({machine: $machine, sid: $sid, name: $name} | with_entries(select(.value != ""))),
       to: {machine: $to, cwd: $cwd, mode: "work"}, task: ("Carry on: " + (if $name == "" then $sid else $name end)), status: "sent",
-      work: {repo: $repo, branch: $branch, worktree: $worktree, checkout: $checkout},
+      work: {repo: $repo, branch: $branch, worktree: $worktree, checkout: $checkout, trusted: $trusted},
       tasks: ($tasks | split(" ") | map(select(. != ""))), transcript: {machine: $machine, path: $file}, summary: $summary}
      + (if $client == "" then {} else {client: {name: $client, kind: $kind}} end)')
   # A move released in the last five minutes is one of the pending moves its target counts.
@@ -706,7 +731,8 @@ cmd_move() {
   if [[ -n $(git -C "$top" status --porcelain) ]]; then
     if ! { git -C "$top" add -A && git -C "$top" commit -q -m "WIP: moved to $to"; }; then move_refused "couldn't commit the work in $top"; fi
   fi
-  git -C "$top" push -q -u origin "$branch" || move_refused "couldn't push $branch, so nothing moved"
+  # Without -u: the copy left here keeps the upstream it had (a branch may track another, such as staging).
+  git -C "$top" push -q origin "HEAD:refs/heads/$branch" || move_refused "couldn't push $branch, so nothing moved"
   copy_env_to "$to" "$top" "$id" || move_refused "couldn't copy the .env files to $to, so nothing moved"
   append_handoff "$record"
   echo "moving ${name:-$sid} to $to as $id; waiting for $to to start it (up to 3 minutes)"
