@@ -3,9 +3,9 @@ import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, run, openOverlay, theme, window, shared, layout, settings, fonts } from "herdr";
 import { INK, PLATE, isHud, spinner, display, frame, fill, caps, readout, button as hudButton } from "./hud.js";
 
-// The Alfred and Agents chips at the right end draw Nerd Font glyphs (a tie for Alfred, the butler, and a robot), as
-// workspace-status-tmux does, since Herdr loads only its shipped icons through the dotfiles link.
-const TIE = "\u{F0CE3}", ROBOT = "\u{F06A9}";
+// The Requests, Alfred and Agents chips at the right end draw Nerd Font glyphs (a console for requests, a tie for Alfred,
+// the butler, and a robot), as workspace-status-tmux does, since Herdr loads only its shipped icons through the dotfiles link.
+const CONSOLE = "\u{F018D}", TIE = "\u{F0CE3}", ROBOT = "\u{F06A9}";
 const PREFERRED = ["Symbols Nerd Font", "JetBrainsMono Nerd Font", "FiraCode Nerd Font", "Hack Nerd Font", "MesloLGM Nerd Font"];
 let nerd = null;
 function glyph(char) {
@@ -96,6 +96,30 @@ export default class Tabs extends View {
       .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .hover(st => st.bg(t.hover)).on_mouse_down("left", stop).tooltip(tip).on_click(toggle)
       .child(glyph(TIE)).child("Alfred")
+      .when(n > 0 || Boolean(status), el => el.child(div().px(5).h(16).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono")
+        .text_size(11).bg(status ?? t.accent).text_color(t.chrome.slice(0, 7)).child(String(n))));
+  }
+
+  // The Requests tab in the right column (mods/requests): how many requests from other machines wait for you, pulsing
+  // while any does, red when they can't be read.
+  requests(t, hud, panel, body, stop) {
+    const s = shared("requests.data");
+    const on = panel && !panel.hidden && body?.active === "requests";
+    const n = s?.pending ?? 0;
+    const status = s?.problem ? t.ansi1 : n ? t.blocked : null;
+    const tip = s?.problem ? `Requests: ${s.problem}` : n ? `${n} request${n === 1 ? "" : "s"} from other machines waiting for you` : "Requests from other machines: none waiting";
+    const toggle = () => {
+      if (on) run("layout.hide", { id: "panel" });
+      else { run("layout.select", { stack: "panel-body", child: "requests" }); run("layout.show", { id: "panel" }); }
+    };
+    if (hud) return hudButton(t, "panel-requests", "Requests", { on, icon: glyph(CONSOLE).relative(), h: 24 })
+      .child(on ? div().relative().font_family(settings().font_family ?? "JetBrains Mono").font_weight(700).text_size(12.5).child(String(n))
+        : readout(t, n, { status, pulse: n > 0, h: 16 }).relative())
+      .tooltip(tip).on_mouse_down("left", stop).on_click(toggle);
+    return h_flex().id("panel-requests").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
+      .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+      .hover(st => st.bg(t.hover)).on_mouse_down("left", stop).tooltip(tip).on_click(toggle)
+      .child(glyph(CONSOLE)).child("Requests")
       .when(n > 0 || Boolean(status), el => el.child(div().px(5).h(16).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono")
         .text_size(11).bg(status ?? t.accent).text_color(t.chrome.slice(0, 7)).child(String(n))));
   }
@@ -199,6 +223,7 @@ export default class Tabs extends View {
       .child(button("tab-new", "+", () => openOverlay({ mod: hud ? "new-menu-tmux" : "new-menu", kind: "popup", width: 250, height: 512, ...(hud ? { frame: "none" } : {}) })))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
+      .when(Boolean(find(root, "requests")), el => el.child(this.requests(t, hud, panel, body, stop)))
       .when(Boolean(find(root, "alfred")), el => el.child(this.alfred(t, hud, panel, body, stop)))
       .child(this.agents(t, hud))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))

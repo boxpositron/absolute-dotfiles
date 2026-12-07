@@ -58,6 +58,8 @@ brew "diffstat"
 # Editors and code tools
 brew "neovim"
 brew "luarocks"
+brew "shfmt" # Herdr's Requests pane lays out commands with it
+brew "shellcheck" # and lints them
 brew "ast-grep"
 brew "silicon"
 brew "just"

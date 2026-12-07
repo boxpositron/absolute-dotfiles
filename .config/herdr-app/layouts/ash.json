@@ -332,6 +332,13 @@
                           "content": {
                             "mod": "alfred"
                           }
+                        },
+                        {
+                          "id": "requests",
+                          "type": "block",
+                          "content": {
+                            "mod": "requests"
+                          }
                         }
                       ],
                       "active": "files",
@@ -456,6 +463,19 @@
               },
               "content": {
                 "mod": "alfred",
+                "props": {
+                  "headless": true
+                }
+              }
+            },
+            {
+              "id": "data-requests",
+              "type": "block",
+              "size": {
+                "px": 0
+              },
+              "content": {
+                "mod": "requests",
                 "props": {
                   "headless": true
                 }

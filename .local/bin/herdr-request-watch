@@ -1,0 +1,347 @@
+#!/usr/bin/env bun
+// herdr-request-watch <id>: one machine request (omo-assistant's board hub, read through agent-state) in a terminal, for
+// the full-screen view of Herdr's Requests pane. It shows the request, waits while it is pending (with the time left to
+// approve it), then shows it run on this Mac:
+//   run       the relay's live log, ~/.local/state/omo-board/requests/<id>/run.log, until run.exit appears;
+//   attended  its tmux window (session "requests", window req-<id>), attached so you can type in it (a sudo password);
+//   task      the omo session's tmux window (named req-<id>, in its project's session), attached.
+// A window is attached through a grouped session named <session>~77<id>: omo-status skips "~<digits>" sessions, as it
+// does Herdr's tab sessions, and the grouped session goes when this ends. A request that already ended shows its log or
+// the output the hub kept. It stays open at the end until q, Esc or Enter, since Herdr closes the view when it exits.
+//
+// herdr-request-watch --format <command>: the command laid out for reading, and what shellcheck finds in it, as JSON
+// {formatted, lint: [{line, column, level, code, message}], error}, for the Requests pane. shfmt lays it out; a long
+// chain of && and || (and pipes, if still long) breaks at its operators, found with shfmt's own parser so nothing in
+// quotes moves. The relay runs commands with the login shell (zsh on the Mac): shellcheck reads them as bash.
+import { existsSync, openSync, readSync, closeSync, statSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { homedir } from "node:os";
+
+const AGENT_STATE = process.env.AGENT_STATE_URL ?? "http://127.0.0.1:4747";
+const FINAL = new Set(["finished", "failed", "denied", "expired", "cancelled"]);
+const formatOnly = process.argv[2] === "--format";
+const id = Number(process.argv[2]);
+if (!formatOnly && (!Number.isInteger(id) || id <= 0)) {
+  console.error("usage: herdr-request-watch <request id> | --format <command>");
+  process.exit(2);
+}
+const dir = join(homedir(), ".local/state/omo-board/requests", String(id));
+
+const esc = (code: string) => (s: string) => `\x1b[${code}m${s}\x1b[0m`;
+const bold = esc("1"), dim = esc("2"), pink = esc("38;5;205"), cyan = esc("36"), yellow = esc("33"), green = esc("32"), red = esc("31");
+const out = (s = "") => process.stdout.write(s + "\n");
+const status = (s: string) => process.stdout.write(`\r\x1b[2K${s}`);
+
+type Request = {
+  id: number; at: number; kind: "run" | "attended" | "task"; target: string; state: string;
+  requester: { machine: string; sid: string; project?: string | null };
+  title?: string | null; description?: string | null; expires_at?: number | null;
+  command?: string | null; prompt?: string | null; timeout?: number;
+  repo?: { url: string; commit: string; branch?: string | null; path?: string | null } | null;
+  settled_by?: string | null;
+  result?: { ok: boolean; exit: number | null; signal: string | null; timedOut: boolean; ms: number; output?: string; detail?: string | null; reply?: string | null; files?: { name: string }[] } | null;
+};
+
+async function read(): Promise<Request | null> {
+  const res = await fetch(`${AGENT_STATE}/api/requests?state=all`, { signal: AbortSignal.timeout(8000) });
+  const body = (await res.json()) as { requests?: Request[]; error?: string };
+  if (!res.ok || body.error) throw new Error(body.error ?? `agent-state answered ${res.status}`);
+  return body.requests?.find((r) => r.id === id) ?? null;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const pad = (n: number) => String(n).padStart(2, "0");
+function clock(ms: number) {
+  const s = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+const took = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : clock(ms));
+
+function tool(argv: string[], input: string) {
+  try {
+    const r = Bun.spawnSync(argv, { stdin: new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe" });
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString().trim() };
+  } catch (e) {
+    return { code: -1, out: "", err: `${argv[0]} is not installed (brew install ${argv[0]})` };
+  }
+}
+
+const WIDE = 72;
+// A node of shfmt's syntax tree (--to-json): positions are byte offsets into the text it read.
+type Node = { [key: string]: unknown; Type?: string; Op?: string; OpPos?: { Offset: number }; Pos?: { Offset: number }; End?: { Offset: number } };
+const BODIES = new Set(["ForClause", "WhileClause", "IfClause", "Block", "Subshell"]);
+// Where a long piece of the command breaks: after every && and || (and | when pipes) of a chain whose whole is long,
+// and before each statement and the closing word (done, fi, }, )) of a long loop, if, block or subshell.
+function breaks(root: Node, pipes: boolean): number[] {
+  const at = new Set<number>();
+  const breakable = (n: Node) => n.Type === "BinaryCmd" && (n.Op === "&&" || n.Op === "||" || (pipes && (n.Op === "|" || n.Op === "|&")));
+  const visit = (value: unknown, chain: boolean): void => {
+    if (Array.isArray(value)) return value.forEach((v) => visit(v, false));
+    if (!value || typeof value !== "object") return;
+    const n = value as Node;
+    const wide = Boolean(n.Pos && n.End && n.End.Offset - n.Pos.Offset > WIDE);
+    let broke = false;
+    if (breakable(n) && n.OpPos && (wide || chain)) {
+      at.add(n.OpPos.Offset + (n.Op as string).length);
+      broke = true;
+    }
+    if (wide && n.Type && BODIES.has(n.Type)) {
+      for (const key of ["Do", "Then", "Stmts"]) for (const s of (n[key] as Node[] | undefined) ?? []) if (s.Pos) at.add(s.Pos.Offset);
+      for (const key of ["DonePos", "FiPos", "Rbrace", "Rparen"]) {
+        const pos = n[key] as { Offset?: number } | undefined;
+        if (pos?.Offset) at.add(pos.Offset);
+      }
+    }
+    // A chain's links are its X and Y statements' commands: they break with it.
+    for (const [key, v] of Object.entries(n)) {
+      if (!v || typeof v !== "object") continue;
+      const link = broke && (key === "X" || key === "Y") && breakable(((v as Node).Cmd ?? {}) as Node);
+      if (link) visit((v as Node).Cmd, true);
+      for (const [k2, v2] of link ? Object.entries(v as Node).filter(([k]) => k !== "Cmd") : [[key, v]]) visit(v2, false);
+    }
+  };
+  visit(root.Stmts, false);
+  return [...at];
+}
+
+// True when a line break already sits at offset, give or take spaces and a backslash.
+function brokenAt(bytes: Buffer, offset: number): boolean {
+  for (let i = offset - 1; i >= 0 && bytes[i] !== 10; i--) if (bytes[i] !== 32 && bytes[i] !== 9) {
+    for (let j = offset; j < bytes.length; j++) {
+      if (bytes[j] === 10) return true;
+      if (bytes[j] !== 32 && bytes[j] !== 9 && bytes[j] !== 92) return false;
+    }
+    return false;
+  }
+  return true;
+}
+
+// The syntax tree without positions: two texts with the same shape are the same command.
+function shape(src: string): string | null {
+  const tree = tool(["shfmt", "--to-json"], src);
+  return tree.code === 0 ? JSON.stringify(JSON.parse(tree.out), (_k, v) => (v && typeof v === "object" && "Offset" in v ? undefined : v)) : null;
+}
+
+// The command laid out by shfmt, its long chains and bodies broken across lines; as sent when shfmt can't parse it.
+// Each layout is checked against the command's own syntax tree, and dropped for shfmt's plain one if it differs.
+function format(command: string): { text: string; error: string | null } {
+  const shfmt = (src: string) => tool(["shfmt", "-i", "2", "-ci", "-bn"], src);
+  const plain = shfmt(command);
+  if (plain.code !== 0) return { text: command, error: plain.err.replace(/^<standard input>:/, "line ") || "shfmt couldn't read it" };
+  let text = plain.out.trimEnd();
+  for (const pipes of [false, true]) {
+    if (!text.split("\n").some((line) => line.length > WIDE)) break;
+    const tree = tool(["shfmt", "--to-json"], text);
+    if (tree.code !== 0) break;
+    // Bytes, not characters: shfmt's offsets count bytes.
+    let bytes = Buffer.from(text);
+    const at = breaks(JSON.parse(tree.out), pipes).filter((offset) => !brokenAt(bytes, offset)).sort((a, b) => b - a);
+    if (!at.length) continue;
+    for (const offset of at) bytes = Buffer.concat([bytes.subarray(0, offset), Buffer.from("\n"), bytes.subarray(offset)]);
+    const next = shfmt(bytes.toString());
+    if (next.code === 0) text = next.out.trimEnd();
+  }
+  if (text !== plain.out.trimEnd() && shape(text) !== shape(command)) text = plain.out.trimEnd();
+  return { text, error: null };
+}
+
+type Lint = { line: number; column: number; level: string; code: number; message: string };
+
+// A shell script laid out and linted.
+function checkShell(command: string): { formatted: string; lint: Lint[]; error: string | null } {
+  const { text, error } = format(command);
+  if (error) return { formatted: text, lint: [], error };
+  const sc = tool(["shellcheck", "-s", "bash", "-f", "json1", "-"], text);
+  if (sc.code !== 0 && sc.code !== 1) return { formatted: text, lint: [], error: sc.err || `shellcheck failed (${sc.code})` };
+  const found = (JSON.parse(sc.out || "{}").comments ?? []) as Lint[];
+  return { formatted: text, lint: found.map(({ line, column, level, code, message }) => ({ line, column, level, code, message })), error: null };
+}
+
+// Python as written, with its syntax checked.
+function checkPython(source: string): { formatted: string; lint: Lint[]; error: string | null } {
+  const parsed = tool(["python3", "-I", "-c", "import ast,sys\ntry:\n ast.parse(sys.stdin.read())\nexcept SyntaxError as e:\n print(e.lineno or 0, e.offset or 0, e.msg)"], source);
+  const [line, column, ...why] = parsed.out.trim().split(" ");
+  const lint = parsed.out.trim() ? [{ line: Number(line), column: Number(column), level: "error", code: 0, message: `Python syntax: ${why.join(" ")}` }] : [];
+  return { formatted: source.trimEnd(), lint, error: parsed.code === 0 ? null : parsed.err || "python3 couldn't check it" };
+}
+
+// Scripts a command carries encoded, as agents often send them (echo <base64> | base64 -d | gunzip > file; python3
+// file): each run of 40 or more base64 characters that decodes, gunzipped when it is gzip, to readable text. Python when
+// it says so or the command runs it with python, else shell.
+function payloads(command: string) {
+  const found = [];
+  for (const m of command.matchAll(/[A-Za-z0-9+/]{40,}={0,2}/g)) {
+    let bytes = Buffer.from(m[0], "base64");
+    let encoding = "base64";
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      try {
+        bytes = Buffer.from(Bun.gunzipSync(bytes));
+        encoding = "base64 + gzip";
+      } catch {
+        continue;
+      }
+    }
+    const source = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    if (source.length < 8 || source.includes("\uFFFD") || /[\x00-\x08\x0e-\x1f]/.test(source)) continue;
+    const after = command.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 200);
+    const python = /^#!.*python/.test(source) || /\.py\b|python3?\b/.test(after);
+    found.push({ token: m[0], encoding, language: python ? "python" : "bash", bytes: bytes.length, ...(python ? checkPython(source) : checkShell(source)) });
+  }
+  return found;
+}
+
+// The command to read: laid out, each decoded payload standing in as a marker (display only; it no longer parses).
+function readable(command: string) {
+  const found = payloads(command);
+  let shown = format(command).text;
+  found.forEach((p, i) => { shown = shown.replace(p.token, `\u00ab payload ${i + 1}: ${p.encoding}, ${p.bytes} B, decoded below \u00bb`); });
+  return { shown, payloads: found.map(({ token: _token, ...p }) => p) };
+}
+
+function check(command: string) {
+  return { ...checkShell(command), ...readable(command) };
+}
+
+
+function header(r: Request) {
+  const kind = { run: "RUN", attended: "ATTENDED", task: "AGENT TASK" }[r.kind];
+  const who = `${r.requester.machine}${r.requester.project ? ` \u00b7 ${r.requester.project}` : ""}`;
+  out(`${pink(bold(`REQUEST ${r.id}`))} ${dim("\u00b7")} ${cyan(kind)} ${dim(`on ${r.target}, asked by ${who}`)}`);
+  out(bold(r.title || (r.command ?? r.prompt ?? "").split("\n")[0].slice(0, 100)));
+  if (r.description) out(r.description);
+  if (r.repo) {
+    const name = r.repo.url.replace(/^.*[:/]([^/:]+\/[^/]+?)(?:\.git)?$/, "$1");
+    out(dim(`${name}${r.repo.branch ? ` ${r.repo.branch}` : ""} at ${r.repo.commit.slice(0, 9)}${r.repo.path ? `, in ${r.repo.path}` : ""}`));
+  } else out(dim("No repository: it runs in the home folder"));
+  out(dim("\u2500".repeat(Math.min(process.stdout.columns || 80, 100))));
+  if (r.kind === "task") out(r.prompt ?? "");
+  else {
+    const { shown, payloads: found } = readable(r.command ?? "");
+    for (const [i, line] of shown.split("\n").entries()) out(`${dim(i ? " " : "$")} ${yellow(line)}`);
+    found.forEach((p, i) => {
+      out(dim(`\u2500\u2500 payload ${i + 1}, decoded (${p.encoding}): ${p.language}, ${p.bytes} bytes`));
+      out(p.formatted);
+    });
+  }
+  out(dim("\u2500".repeat(Math.min(process.stdout.columns || 80, 100))));
+}
+
+function summary(r: Request) {
+  const res = r.result;
+  if (r.state === "denied" || r.state === "expired" || r.state === "cancelled") return out(red(bold(`${r.state.toUpperCase()}`)) + dim(r.settled_by ? ` by ${r.settled_by}` : ""));
+  if (!res) return out(dim(r.state));
+  if (r.kind === "task") return out((res.ok ? green : red)(bold(`TASK ${res.detail ?? r.state}`)) + dim(` after ${took(res.ms)}`));
+  if (!res.ok) return out(red(bold(`COULD NOT RUN: ${res.detail ?? ""}`)));
+  const how = res.timedOut ? "STOPPED AT THE TIME LIMIT" : res.exit !== null ? `EXIT ${res.exit}` : `ENDED BY ${res.signal}`;
+  out(((res.exit === 0 && !res.timedOut) ? green : red)(bold(how)) + dim(` after ${took(res.ms)}`));
+  if (res.files?.length) out(dim(`Files: ${res.files.map((f) => f.name).join(", ")}`));
+}
+
+// Prints a file from offset as it grows, until done() says the writer has finished; returns the offset reached.
+async function follow(file: string, done: () => boolean): Promise<void> {
+  let offset = 0;
+  const buffer = Buffer.alloc(64 * 1024);
+  for (;;) {
+    const finished = done();
+    if (existsSync(file) && statSync(file).size > offset) {
+      const fd = openSync(file, "r");
+      for (let n; (n = readSync(fd, buffer, 0, buffer.length, offset)) > 0; offset += n) process.stdout.write(buffer.subarray(0, n));
+      closeSync(fd);
+    }
+    if (finished) return;
+    await sleep(250);
+  }
+}
+
+const tmux = (...args: string[]) => Bun.spawnSync(["tmux", "-u", ...args], { stdout: "pipe", stderr: "pipe", env: { ...process.env, TMUX: "" } });
+// session:window_index of the window named req-<id>, wherever it is.
+function windowOf(): { session: string; index: string } | null {
+  const listed = tmux("list-windows", "-a", "-F", "#{session_name}\t#{window_index}\t#{window_name}");
+  for (const line of listed.stdout.toString().split("\n")) {
+    const [session, index, name] = line.split("\t");
+    if (name === `req-${id}` && session && !/~[0-9]+$/.test(session)) return { session, index };
+  }
+  return null;
+}
+
+// Attaches to the request's window through a grouped session of its own; detaches when the window goes.
+async function attach(win: { session: string; index: string }) {
+  const view = `${win.session}~77${id}`;
+  tmux("kill-session", "-t", `=${view}`);
+  if (tmux("new-session", "-d", "-t", win.session, "-s", view).exitCode !== 0) return out(red("Couldn't open a view of its tmux window."));
+  tmux("set-option", "-t", `=${view}`, "destroy-unattached", "on");
+  tmux("select-window", "-t", `=${view}:${win.index}`);
+  const watcher = setInterval(() => { if (!windowOf()) tmux("detach-client", "-s", `=${view}`); }, 1000);
+  const client = Bun.spawn(["tmux", "-u", "attach-session", "-t", `=${view}`], { stdio: ["inherit", "inherit", "inherit"], env: { ...process.env, TMUX: "" } });
+  await client.exited;
+  clearInterval(watcher);
+  tmux("kill-session", "-t", `=${view}`);
+  process.stdout.write("\x1b[0m\x1b[2J\x1b[H");
+}
+
+async function main() {
+  let r: Request | null = null;
+  for (let tries = 0; !r; tries++) {
+    try {
+      r = await read();
+      if (!r) return out(red(`There is no request ${id} on the board.`));
+    } catch (e) {
+      status(red(`Can't read the request from agent-state: ${(e as Error).message}. Trying again\u2026`));
+      await sleep(Math.min(10_000, 1000 * (tries + 1)));
+    }
+  }
+  header(r);
+  let shown = false;
+  // Pending, then approved (waiting for the relay): the time left, refreshed each second.
+  while (r.state === "pending" || (r.state === "approved" && !existsSync(join(dir, "run.log")) && !windowOf())) {
+    if (r.state === "pending") {
+      const left = (r.expires_at ?? r.at + 30 * 60_000) - Date.now();
+      status(`${yellow(bold("WAITING FOR YOUR APPROVAL"))} ${dim("\u00b7")} ${(left < 60_000 ? red : left < 5 * 60_000 ? yellow : cyan)(`expires in ${clock(left)}`)}`);
+    } else status(cyan(bold(`APPROVED`)) + dim(` \u00b7 waiting for ${r.target}'s relay to take it`));
+    await sleep(1000);
+    r = (await read().catch(() => r)) ?? r;
+  }
+  status("");
+  if (!FINAL.has(r.state)) {
+    out(green(bold("RUNNING")) + dim(r.kind === "run" ? ` \u00b7 up to ${clock((r.timeout ?? 120) * 1000)}` : ""));
+    if (r.kind === "run") {
+      await follow(join(dir, "run.log"), () => existsSync(join(dir, "run.exit")));
+      shown = true;
+    } else {
+      // The window shows up once the relay opens it.
+      let win = windowOf();
+      for (let i = 0; !win && i < 30; i++) { await sleep(1000); win = windowOf(); }
+      if (win) {
+        await attach(win);
+        header(r);
+      }
+    }
+    // Wait for the hub to have the result.
+    for (let i = 0; i < 120 && !FINAL.has(r.state); i++) {
+      await sleep(1000);
+      r = (await read().catch(() => r)) ?? r;
+    }
+  }
+  if (!shown) {
+    const log = [join(dir, "run.log"), join(dir, "attended.log")].find(existsSync);
+    const text = log ? readFileSync(log, "utf8") : r.kind === "task" ? (r.result?.reply ?? "") : (r.result?.output ?? "");
+    if (text.trim()) out(text.trimEnd());
+  }
+  out("");
+  summary(r);
+}
+
+if (formatOnly) {
+  console.log(JSON.stringify(check(process.argv[3] ?? "")));
+  process.exit(0);
+}
+await main().catch((e) => out(red(String(e?.stack ?? e))));
+out(dim("q, Esc or Enter closes this view"));
+if (process.stdin.isTTY) {
+  process.stdin.setRawMode(true);
+  process.stdin.resume();
+  process.stdin.on("data", (key) => {
+    const k = key.toString();
+    if (k === "q" || k === "\x1b" || k === "\r" || k === "\x03") process.exit(0);
+  });
+}
