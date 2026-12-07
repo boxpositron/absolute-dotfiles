@@ -38,7 +38,9 @@ A check that needs the Mac (its apps and system extensions, a `sudo` prompt, the
 - `kind: attended` with `command`: for `sudo` or a system dialog. It opens in a window on the Mac that David watches and answers.
 - `kind: task` with `prompt`: an agent on the Mac checks something interactively (the app, the signed-in browser) and reports, with screenshots. Its result is the report it sends once the whole check is done, so a long check (builds, `sudo` prompts) stays open while it waits.
 
-David approves each request in Herdr's queue or on Telegram, and can let a session's run requests through for a while. It runs in a throwaway checkout of your commit on the Mac, with the Mac's own `.env` files. Say exactly what to check: that is what David reads before approving. Then keep working or end your turn: the result arrives as a message (`board` action `result` with `wait` blocks for a short run).
+Every request needs a `title` (a few words: "Reoclo VPN up on the Mac") and a `description` (what it checks and why, in a sentence or three). Set `within` (minutes, default 30) when it must run soon: the request expires unapproved after that. Write the command in plain text, as you would type it: never base64 or gzip it, and never wrap a script in `echo <encoded> | base64 -d`. David reads every command before approving, and an encoded one is the hardest to approve. A long script is fine as a multi-line command.
+
+David approves each request in Herdr's Requests tab or on Telegram, and can let a session's run requests through for a while. It runs in a throwaway checkout of your commit on the Mac, with the Mac's own `.env` files. Say exactly what to check: that is what David reads before approving. Then keep working or end your turn: the result arrives as a message (`board` action `result` with `wait` blocks for a short run).
 
 ## From outside the session
 
