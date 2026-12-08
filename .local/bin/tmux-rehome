@@ -18,7 +18,8 @@
 # background, or waiting on you), since omo's own updates went to the other
 # server meanwhile. With several lost servers, or a lost one newer than the
 # server on the socket, it only says so. What it does is logged, and on macOS
-# shown as a notification.
+# shown as a notification: once for a problem that persists, again only when
+# the message changes or after a check that found all well.
 #
 # Usage: tmux-rehome check       (run every minute once installed; quiet when all is well)
 #        tmux-rehome status      (each server, how long it has run, the sockets that reach it)
@@ -33,6 +34,7 @@ set -u
 label="local.tmux-rehome"
 domain="gui/$(id -u)"
 log="${TMUX_REHOME_LOG:-$HOME/.local/state/tmux-rehome.log}"
+last="${log%.log}.last"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 units="$HOME/.config/systemd/user"
 tmpdir="${TMUX_TMPDIR:-/tmp}"
@@ -43,6 +45,8 @@ PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 logline() { mkdir -p "$(dirname "$log")"; printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log"; }
 say() {
   logline "$1"
+  [[ $(cat "$last" 2>/dev/null) == "$1" ]] && return 0
+  printf '%s\n' "$1" >"$last"
   [[ $(uname) == Darwin ]] && osascript -e "display notification \"$1\" with title \"tmux-rehome\"" >/dev/null 2>&1
   return 0
 }
@@ -102,14 +106,14 @@ for s in json.load(sys.stdin): print(s.get("sid"), s.get("lifecycle"))' 2>/dev/n
 check() {
   local all reach pid lost="" n=0 owner aside=""
   all=$(servers)
-  [[ -n $all ]] || return 0
+  [[ -n $all ]] || { rm -f "$last"; return 0; }
   reach=$(reached)
   for pid in $all; do
     awk -v p="$pid" '$1 == p { found = 1 } END { exit !found }' <<<"$reach" && continue
     lost="$lost $pid"
     n=$((n + 1))
   done
-  ((n == 0)) && return 0
+  ((n == 0)) && { rm -f "$last"; return 0; }
   if ((n > 1)); then
     say "Several tmux servers lost their socket ($lost ); left as they are"
     return 1
