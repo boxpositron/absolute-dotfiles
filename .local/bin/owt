@@ -219,6 +219,14 @@ in_herdr() {
   [[ -z "${TMUX:-}" && -n "${HC_TERMINAL_ID:-}" ]] && command -v herdr-app >/dev/null && command -v jq >/dev/null
 }
 
+# A Herdr terminal on another machine, which has herdr-core's hc but not the desktop app: Herdr shows a terminal
+# whose herdr.space and herdr.tab labels name a space and tab, and makes a new one for an id it doesn't know.
+in_remote_herdr() {
+  [[ -z "${TMUX:-}" && -n "${HC_TERMINAL_ID:-}" ]] && command -v hc >/dev/null
+}
+
+herdr_id() { printf '%s%s' "$1" "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; }
+
 # Herdr terminals started in a workspace, as a JSON array of addresses. hc reports
 # the folder a terminal started in, which owt sets for the spaces it opens.
 ws_terminals() {
@@ -444,6 +452,10 @@ launch() {
     made="$(herdr-app "do" space.new --name "$window" --folder "$dir" --tab "$window" --argv "$argv")" \
       || die "Herdr did not open a space: $made"
     say "opened Herdr space '$window' running $OWT_AGENT"
+  elif in_remote_herdr; then
+    hc run --bg --keep --no-parent --cwd "$dir" --label "herdr.space=$(herdr_id sp)" --label "herdr.tab=$(herdr_id tb)" \
+      -- "$OWT_AGENT" "${args[@]}" >/dev/null || die "hc did not start $OWT_AGENT"
+    say "opened a Herdr space running $OWT_AGENT"
   else
     say "not in tmux; start with: cd $(printf '%q' "$dir") && $OWT_AGENT$(printf ' %q' "${args[@]}")"
   fi
