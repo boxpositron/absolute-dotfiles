@@ -416,7 +416,8 @@ workspace_prompt() {
   branch="$(git -C "$dir" symbolic-ref --quiet --short HEAD || printf 'a detached HEAD')"
   printf 'You are in owt workspace "%s" (%s), a git worktree of %s on branch %s. ' \
     "$name" "$dir" "$(repo_name)" "$branch"
-  printf 'The workspace may cover one or several Linear issues. When issues are named for this workspace, read each with the Linear tools including comments, and move each to In Progress. '
+  # shellcheck disable=SC2016
+  printf 'The workspace may cover one or several Linear issues. Work them through Studio'"'"'s MCP tools, never Linear'"'"'s: Studio keeps Linear in step (its guide `boxmarshall-studio-linear` says how). When issues are named for this workspace, read each with `get_task` and its `key`, which includes comments, and move each to `in_progress` with `update_task`. '
   if [[ "$branch" == "feature/$name" ]]; then
     # The backticks are literal markdown for the agent, not a command substitution.
     # shellcheck disable=SC2016
@@ -429,7 +430,8 @@ workspace_prompt() {
   fi
   # shellcheck disable=SC2016
   printf 'As soon as you know what the work is, and again whenever its focus changes, run `owt title <words>` with one to three short words naming it, never a sentence (for example `owt title imap timeouts`). '
-  printf 'When a pull request is open, comment on each issue with a short summary and the PR link, and move each to In Review.'
+  # shellcheck disable=SC2016
+  printf 'When a pull request is open, comment on each issue with `add_task_comment` (a short summary and the PR link), and move each to `in_review` with `update_task`.'
 }
 
 # launch <name> <dir> [initial message]
@@ -549,7 +551,7 @@ cmd_new() {
   say "workspace '$name' ready at $dir on $branch"
   if [[ $open -eq 1 ]]; then
     local message=""
-    [[ ${#issues[@]} -gt 0 ]] && message="Work on Linear issue(s) ${issues[*]}."
+    [[ ${#issues[@]} -gt 0 ]] && message="Work on Linear issue(s) ${issues[*]}, through Studio: read each with get_task and its key."
     if [[ ${#tasks[@]} -gt 0 ]]; then
       # The backticks are literal markdown for the agent, not a command substitution.
       # shellcheck disable=SC2016
