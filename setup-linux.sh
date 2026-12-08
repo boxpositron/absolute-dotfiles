@@ -389,6 +389,12 @@ step_services() {
     else
         run "$HOME/.local/bin/tmux-rehome" install
     fi
+    # Syncs nothing until ~/.config/omo-memory-sync/remote names the git remote.
+    if systemctl --user is-enabled --quiet omo-memory-sync.timer 2>/dev/null; then
+        info "omo-memory-sync.timer already enabled"
+    else
+        run "$HOME/.local/bin/omo-memory-sync" install
+    fi
     local auto=/etc/apt/apt.conf.d/20auto-upgrades
     if grep -qs 'Unattended-Upgrade "1"' "$auto"; then
         info "unattended security upgrades already on"

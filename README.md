@@ -235,6 +235,8 @@ It also brings back the sessions a logout, reboot or crash ended, so they don't 
 - `omo-sessions install` sets up a launchd agent that runs `omo-sessions boot` at login: it starts the tmux server through your login shell, so tmux-continuum restores it without a terminal opening first.
 - After a logout each Herdr tab that showed tmux comes back with a shell in place of its tmux client. `omo-status reattach`, which Herdr's `tmux-context` mod runs as Herdr starts, puts each back on the tmux session it showed (see the [Herdr README](.config/herdr-app/README.md)).
 
+`.local/bin/omo-memory-sync` keeps omo's memory the same on every machine. omo keeps a folder's memory as a git repository on that machine only, under an id made from the folder's path, so the same project has a different id wherever home differs. The sync matches stores across machines by a key: `home` for the home folder, the origin URL for a git checkout, and the path under home for any other folder. It keeps each store in step with one branch of a private git remote, named on the first line of `~/.config/omo-memory-sync/remote`. A run fast-forwards or merges each store, keeping both sides' lines where they clash, and makes a store from its branch for a folder that exists here but has no store yet, so a session moved to another machine finds its project's memory there. It waits on omo's own lock, so it never merges while omo writes. `omo-memory-sync install` (done by both setup scripts) runs it every two minutes, `omo-memory-sync status` shows where each store stands, and `owt new` and `owt open` run it for the project before they link a workspace's memory.
+
 MCP servers live in `~/.omo/agent/mcp.json`, which this repository does not manage: Playwright, Chrome DevTools, Figma, Linear, reoclo, time, ast-grep, headroom, agcanvas and portfolio, plus private ones for client work.
 
 ### Claude Code (`.config/claude/`)
@@ -249,8 +251,8 @@ Global instructions (`CLAUDE.md`, which imports the shared `.config/ai/AGENTS.md
 owt new                 # random city name, e.g. ~/worktrees/<repo>/lagos on branch feature/lagos
 owt new PRA-107 PRA-108 # same, and tell the agent which Linear issues to start on
 owt new --task <id>     # same, for Studio tasks (a PRD requirement's task; repeatable): the agent binds its time to them
-owt ls                  # workspaces and their current branches
-owt all                 # workspaces of every repo, with branches and source checkouts (from anywhere)
+owt ls                  # workspaces and their current branches, then the repo's workspaces on other machines
+owt all                 # workspaces of every repo on every machine, with branches and source checkouts (from anywhere)
 owt cd                  # jump into a workspace with fzf; owt cd lagos goes straight there
 owt open lagos          # reopen the agent in a workspace
 owt title imap timeouts # title the workspace's tab (one to three words); the agent does this itself

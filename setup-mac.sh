@@ -379,6 +379,12 @@ step_ai() {
         . "$NVM_DIR/nvm.sh"
         bash "$DOTFILES/link-ai-configs.sh" $args
     )
+    # Syncs nothing until ~/.config/omo-memory-sync/remote names the git remote.
+    if [[ -f $HOME/Library/LaunchAgents/dev.dotfiles.omo-memory-sync.plist ]]; then
+        info "omo-memory-sync already scheduled"
+    else
+        run "$HOME/.local/bin/omo-memory-sync" install
+    fi
 }
 
 # Prints the casks in a Brewfile whose app is already installed, but not by

@@ -60,9 +60,12 @@ Usage (run from anywhere inside the repo):
   owt hook             omo UserPromptSubmit hook (wired in ~/.omo/agent/hooks.json):
                        inside a workspace, tells the agent its tab title with each
                        prompt so it keeps the title current; elsewhere prints nothing
-  owt ls               List this repo's workspaces and their branches
-  owt all              List the workspaces of every repo with their branches and
-                       source checkouts (works from any directory)
+  owt ls               List this repo's workspaces and their branches, then its
+                       workspaces on other machines
+  owt all              List the workspaces of every repo on every machine with their
+                       branches and source checkouts (works from any directory).
+                       Other machines' workspaces come from agent-state on this
+                       machine (AGENT_STATE_URL, default http://127.0.0.1:4747)
   owt cd [name]        Jump into a workspace of any repo: <name> or <repo>/<name>,
                        otherwise pick with fzf (filtered to this repo's workspaces
                        when run inside one; jumps straight in if only one matches).
@@ -87,6 +90,8 @@ Usage (run from anywhere inside the repo):
 
 Workspaces share the main checkout's omo memory: owt new and owt open link the
 workspace's memory id to the main store, and owt done and owt rm remove the link.
+With omo-memory-sync set up, they first bring the main store in step with the
+other machines, making it from the sync remote when this machine has none yet.
 
 Env:
   OWT_ROOT    Workspace root (default: ~/worktrees)
@@ -125,6 +130,9 @@ link_memory() {
   main="$(memory_id "$(cd "$(main_root)" && pwd -P)")"
   ws="$(memory_id "$(cd "$1" && pwd -P)")"
   [[ -L "$agents/$ws" ]] && return 0
+  if command -v omo-memory-sync >/dev/null; then
+    omo-memory-sync run --path "$(cd "$(main_root)" && pwd -P)" >/dev/null 2>&1 || true
+  fi
   if [[ ! -d "$agents/$main" ]]; then
     say "no omo memory for $(repo_name) yet (run omo once in the main checkout); memory not shared"
   elif [[ -e "$agents/$ws" ]]; then
@@ -597,7 +605,35 @@ cmd_hook() {
   printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$context"
 }
 
+# This machine's name in agent-state, which every machine's collector reports its worktrees to: the machine whose
+# host is this one. Empty when agent-state isn't running here.
+AGENT_STATE_URL="${AGENT_STATE_URL:-http://127.0.0.1:4747}"
+this_machine() {
+  curl -fsS -m 3 "$AGENT_STATE_URL/api/state" 2>/dev/null \
+    | jq -r --arg h "$(hostname -s)" 'first(.machines[] | select((.host | split(".")[0]) == $h) | .name) // empty' 2>/dev/null || true
+}
+
+# One "<machine>\t<repo>/<name>\t<branch>\t<source checkout>" line per owt workspace on a machine other than $1,
+# from agent-state. Nothing without agent-state or without this machine's name.
+remote_workspaces() {
+  [[ -n "$1" ]] || return 0
+  curl -fsS -m 3 "$AGENT_STATE_URL/api/worktrees" 2>/dev/null | jq -r --arg here "$1" '
+    .[] | select(.machine != $here and (.path | test("/worktrees/[^/]+/[^/]+$")))
+    | [.machine, (.path | split("/") | .[-2:] | join("/")), (.branch // "(detached)"),
+       ((.repoPath // "") | sub("^/(home|Users)/[^/]+"; "~"))] | @tsv' 2>/dev/null || true
+}
+
 cmd_ls() {
+  local repo rows
+  ls_here
+  repo="$(repo_name)"
+  rows="$(remote_workspaces "$(this_machine)" | awk -F'\t' -v r="$repo/" 'index($2, r) == 1')"
+  if [[ -n "$rows" ]]; then
+    printf '%s\n' "$rows" | awk -F'\t' -v n="$(( ${#repo} + 2 ))" '{ printf "%-20s %s (on %s)\n", substr($2, n), $3, $1 }'
+  fi
+}
+
+ls_here() {
   local prefix
   prefix="$OWT_ROOT/$(repo_name)/"
   git worktree list --porcelain | awk -v p="$prefix" '
@@ -636,13 +672,19 @@ all_workspaces() {
 }
 
 cmd_all() {
-  local rows
+  local rows here remote
   rows="$(all_workspaces)"
-  if [[ -z "$rows" ]]; then
+  here="$(this_machine)"
+  remote="$(remote_workspaces "$here")"
+  if [[ -z "$rows$remote" ]]; then
     say "no workspaces under $OWT_ROOT"
     return 0
   fi
-  { printf 'WORKSPACE\tBRANCH\tSOURCE\n'; printf '%s\n' "$rows"; } | column -t -s $'\t'
+  {
+    printf 'MACHINE\tWORKSPACE\tBRANCH\tSOURCE\n'
+    if [[ -n "$rows" ]]; then printf '%s\n' "$rows" | awk -v m="${here:-here}" '{ print m "\t" $0 }'; fi
+    if [[ -n "$remote" ]]; then printf '%s\n' "$remote"; fi
+  } | column -t -s $'\t'
 }
 
 # Print a workspace path for the owt shell function in .zshrc to cd into.
@@ -687,7 +729,7 @@ cmd_cd() {
 # "all" reads each worktree's HEAD file rather than spawning git per workspace.
 cmd_complete() {
   case "${1:-}" in
-    here) cmd_ls | awk '{ print $1 ":" $2 }' ;;
+    here) ls_here | awk '{ print $1 ":" $2 }' ;;
     all)
       local dir gitdir head
       for dir in "$OWT_ROOT"/*/*/; do

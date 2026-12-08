@@ -1,0 +1,6 @@
+#!/usr/bin/env bun
+// omo-memory-sync: keeps omo's memory stores in step across machines through a git remote, one branch per store.
+// `omo-memory-sync` alone prints the commands. The code is in omo-memory-sync.d/ beside this file.
+import { main } from "./omo-memory-sync.d/main.ts";
+
+process.exit(await main(process.argv.slice(2)));
