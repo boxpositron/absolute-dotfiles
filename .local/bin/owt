@@ -495,8 +495,16 @@ launch() {
   window="${window:-$name}"
   if [[ -n "${TMUX:-}" ]]; then
     tmux_answers || die "this pane's tmux server does not answer at ${TMUX%%,*} (tmux-rehome check gives it back its socket); run owt from a working tmux pane"
-    tmux new-window -n "$window" -c "$dir" -- "$OWT_AGENT" "${args[@]}"
-    say "opened tmux window '$window' running $OWT_AGENT"
+    # In the tmux session the project's work goes in on every machine, named as on the Mac (made when missing),
+    # else in this pane's.
+    local session=""
+    if command -v omo-sessions >/dev/null; then session="$(omo-sessions tmux-session "$dir" 2>/dev/null)" || session=""; fi
+    if [[ -n "$session" ]] && ! tmux has-session -t "=$session" 2>/dev/null; then
+      tmux new-session -d -s "$session" -n "$window" -c "$dir" -- "$OWT_AGENT" "${args[@]}"
+    else
+      tmux new-window ${session:+-t "=$session:"} -n "$window" -c "$dir" -- "$OWT_AGENT" "${args[@]}"
+    fi
+    say "opened tmux window '$window'${session:+ in session $session} running $OWT_AGENT"
   elif in_herdr; then
     local argv made
     # As a JSON array; NUL-separated, because jq reads the agent's own flags as options.

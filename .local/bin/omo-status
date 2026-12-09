@@ -670,8 +670,10 @@ if [ "$now" = "$1" ]; then echo "beat $now"; else echo "change $now"; fi'
 # again after 2 s, backing off to every 30 s, until it is no longer connected. When the machine's tabs tick moved, its
 # tab mode hooks noted sessions whose Herdr tabs need setting right, which tabs-pending does here; when its diagram
 # tick moved (or at its first answer), herdr-diagram fetch draws what its agents queued and writes the renders back.
+# At its first answer it is sent this Mac's tmux session names (omo-sessions tmux-names push, which only machines that
+# take moves get).
 follow_machine() {
-  local machine=$1 stamp="" reply pause=2 up=1 tabs="" diagrams="" t d
+  local machine=$1 stamp="" reply pause=2 up=1 tabs="" diagrams="" named="" t d
   while :; do
     if reply=$(hc exec --on "$machine" --timeout 30 sh -c "$follow_wait" follow "$stamp" 2>/dev/null) &&
       [[ $reply == "change "* || $reply == "beat "* ]]; then
@@ -685,12 +687,17 @@ follow_machine() {
         diagrams=$d
         "$HOME/.bun/bin/bun" "$HOME/.local/bin/herdr-diagram" fetch "$machine" &
       fi
+      # At its first answer, and when it answers again, a machine that takes moves gets this Mac's tmux session names.
+      if [[ -z $named ]]; then
+        named=1
+        "$HOME/.local/bin/omo-sessions" tmux-names push "$machine" >/dev/null 2>&1 &
+      fi
       [[ -n $up ]] || echo "$(date '+%F %T') $machine answers again"
       up=1
       touch "$remote_dir/tick"
     else
       [[ -z $up ]] || echo "$(date '+%F %T') $machine didn't answer; asking again, at most every 30 s"
-      up=""
+      up="" named=""
       sleep "$pause"
       ((pause = pause < 16 ? pause * 2 : 30))
       [[ $'\n'$(machines)$'\n' == *$'\n'"$machine"$'\n'* ]] || return 0

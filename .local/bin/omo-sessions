@@ -41,6 +41,10 @@ trust_file=${OMO_AGENT_DIR:-$HOME/.omo/agent}/trust.json
 # and pid), target (session:window.pane, as tmux-resurrect saves it), window, tmuxSession, startedAt, and endedBy and
 # endedAt once a signal ended it; adopted: true when `snapshot` made it}
 running=$state/running
+# Every machine names its tmux sessions as the Mac does, so work started or moved anywhere lands in the session of the
+# same name: a "<folder>\t<session>" line per project folder, the folder under ~ (tmux-names). The Mac makes them from
+# its tmux when asked; the machines that take moves keep the copy it last sent them here.
+tmux_names_file=$state/tmux-names
 
 die() {
   printf 'omo-sessions: %s\n' "$*" >&2
@@ -78,6 +82,12 @@ omo-sessions: closed sessions, and work passed between sessions
                                Start omo on a task in a new window of a tmux session (made if
                                missing), named after a random city; prints the pane
   title <words>                Retitle a started task's window: one to three words naming the work
+  tmux-names [push [<machine>]]
+                               The tmux session names every machine uses, the Mac's: a line per project
+                               folder under ~ and the session its work goes in. push (on the Mac) sends
+                               them to the machines that take moves (or <machine>); tmux's session hooks
+                               and omo-status follow run it
+  tmux-session [<dir>]         The session work in <dir> (default: here) goes in, from those names
   resurrect [--dry-run]        Reopen the sessions that ended with an earlier tmux server (a logout,
                                reboot or crash), in their restored panes; tmux-resurrect runs it
   snapshot                     Note where each running session's pane is; each tmux-resurrect save runs it
@@ -86,7 +96,7 @@ omo-sessions: closed sessions, and work passed between sessions
   install                      Install the login job: a launchd agent on a Mac, a systemd user unit on Linux
 
 A session is an id, an id prefix or a tmux target. Machines are agent-state's names, such as mac.
-Called by other tools: file, unfile, taken, deliver, release, late, snapshot.
+Called by other tools: file, unfile, taken, deliver, release, late, snapshot, tmux-names, tmux-session.
 EOF
 }
 
@@ -129,6 +139,68 @@ hc_machine() {
 # Paths travel between machines under ~, since each machine's home is somewhere else.
 tilde() { if [[ $1 == "$HOME" || $1 == "$HOME"/* ]]; then printf '~%s\n' "${1#"$HOME"}"; else printf '%s\n' "$1"; fi; }
 untilde() { if [[ $1 == "~" || $1 == "~/"* ]]; then printf '%s\n' "$HOME${1:1}"; else printf '%s\n' "$1"; fi; }
+
+# The main checkout of the git repo <dir> is in, under ~ ("Software/..."); fails outside a repo or outside ~.
+repo_folder() {
+  local common
+  common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  common=$(cd "$(dirname "$common")" && pwd -P) || return 1
+  [[ $common == "$HOME"/* ]] || return 1
+  printf '%s\n' "${common#"$HOME"/}"
+}
+
+# The project folder <dir> belongs to, under ~: its repo's main checkout, else the folder itself.
+project_folder() {
+  local dir
+  repo_folder "$1" && return 0
+  dir=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  [[ $dir == "$HOME"/* ]] || return 1
+  printf '%s\n' "${dir#"$HOME"/}"
+}
+
+# The Mac's tmux session names, from its tmux: each session stands for the project folder it was made in (not ~), and
+# for the repos its panes work in. Where several stand for one folder, the session made in the folder itself wins,
+# then one made in a workspace of it, then one named after it, then the one with the most panes there.
+tmux_names_here() {
+  local name path folder rank count rest
+  {
+    while IFS=$'\x1f' read -r name path; do
+      [[ $path == "$HOME" ]] && continue
+      folder=$(project_folder "$path") || continue
+      rank=2
+      [[ $(cd "$path" && pwd -P) == "$HOME/$folder" ]] && rank=1
+      printf '%s\t%s\t%s\t1\n' "$rank" "$folder" "$name"
+    done < <(tmux list-sessions -f '#{?#{m:*~[0-9]*,#{session_name}},0,1}' -F $'#{session_name}\x1f#{session_path}' 2>/dev/null)
+    # A tab mode tab's session ("<session>~<window id>") shows its session's panes: each pane counts once, for that session.
+    while read -r count rest; do
+      IFS=$'\x1f' read -r name path <<<"$rest"
+      [[ $path == "$HOME" ]] && continue
+      folder=$(repo_folder "$path") || continue
+      printf '3\t%s\t%s\t%s\n' "$folder" "$name" "$count"
+    done < <(tmux list-panes -a -F $'#{pane_id}\x1f#{session_name}\x1f#{pane_current_path}' 2>/dev/null |
+      sed $'s/~[0-9]*\x1f/\x1f/' | sort -u | cut -d $'\x1f' -f 2- | sort | uniq -c)
+  } | awk -F'\t' -v OFS='\t' '{ n[$1 OFS $2 OFS $3] += $4 }
+      END { for (k in n) { split(k, f, "\t"); last = split(f[2], part, "/"); print k, n[k], (part[last] == f[3]) } }' |
+    sort -t $'\t' -k2,2 -k1,1n -k5,5nr -k4,4nr -k3,3 | awk -F'\t' -v OFS='\t' '!seen[$2]++ { print $2, $3 }'
+}
+
+# The names: the Mac's own, from its tmux; elsewhere the copy it last sent.
+tmux_names() {
+  if [[ $(uname) == Darwin ]]; then
+    tmux_names_here
+  elif [[ -f $tmux_names_file ]]; then
+    cat "$tmux_names_file"
+  fi
+}
+
+# The tmux session work in <dir> goes in on every machine: the one standing for its project folder, else for the
+# nearest folder holding it. Nothing when none does.
+tmux_session_for() {
+  local folder
+  folder=$(project_folder "$1") || return 0
+  tmux_names | awk -F'\t' -v f="$folder" '($1 == f || index(f, $1 "/") == 1) && length($1) > best { best = length($1); s = $2 }
+    END { if (s != "") print s }'
+}
 
 # What omo-work keeps about a session: its client, kind and bound tasks.
 work_state() { sed -n "s/^$2=//p" "${OMO_WORK_STATE:-$HOME/.local/state/omo-work}/sessions/$1" 2>/dev/null | head -n 1; }
@@ -277,12 +349,13 @@ real_session() {
 }
 
 # A new tmux window running omo, left in the background, in tmux session <session> (made when missing; without one,
-# a session named after the folder). Prints its pane.
+# the session its project goes in on every machine, else one named after the folder). Prints its pane.
 launch() {
   local cwd=$1 session=$2 window=$3 id=$4 shell=${SHELL:-/bin/sh} command
   shift 4
   command=$(omo_command "$@")
   session=$(real_session "$session")
+  [[ -n $session ]] || session=$(tmux_session_for "$cwd")
   [[ -n $session ]] || session=$(basename "$cwd")
   session=${session//[.:]/-}
   window=${window:0:30}
@@ -416,7 +489,7 @@ cmd_fresh() {
 # that came along put in, then omo starts on the handoff. A move cancelled meanwhile is left alone, and one that finds
 # this machine full goes back to queued.
 deliver_work() {
-  local record=$1 id machine from name branch repo worktree checkout cwd capacity incoming status detail prompt tasks client kind pane
+  local record=$1 id machine from name branch repo worktree checkout cwd capacity incoming status detail prompt tasks client kind pane session
   id=$(jq -r .id <<<"$record")
   machine=$(self_machine)
   move_failed() {
@@ -477,7 +550,9 @@ deliver_work() {
     prompt+=" The work covers Studio task(s) $tasks: before changing anything, run \`omo-work bind ${tasks%% *}${client:+ $client}$([[ $kind == in-house ]] && echo ' --in-house')\`."
   fi
   prompt+=$'\n\nIts handoff:\n\n'"$(jq -r 'if (.summary // "") == "" then "(none was written; start from the end of its transcript)" else .summary end' <<<"$record")"
-  pane=$(launch "$cwd" "$(jq -r '.from.tmux // empty' <<<"$record")" "${name:-moved}" "$id" --name "${name:-moved}" -- "[Handoff $id from $from] $prompt") ||
+  # In the tmux session its project goes in on every machine, else one named as the one it left.
+  session=$(tmux_session_for "$cwd")
+  pane=$(launch "$cwd" "${session:-$(jq -r '.from.tmux // empty' <<<"$record")}" "${name:-moved}" "$id" --name "${name:-moved}" -- "[Handoff $id from $from] $prompt") ||
     move_failed "couldn't open a tmux window on $machine"
   # The tmux session it is in, so the machine it came from can show it in Herdr.
   update_handoff "$record" '.status = "delivered" | .to.session = $s' --arg s "$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null)"
@@ -816,7 +891,8 @@ cmd_release() {
 }
 
 # A new omo session on a task, in a new window of the tmux session named (in that session's folder, or --cwd), or of
-# the session named after --cwd's folder; a missing session is made in --cwd or the home folder. Herdr's picker uses it.
+# the session --cwd's project goes in on every machine, else one named after its folder; a missing session is made in
+# --cwd or the home folder. Herdr's picker uses it.
 cmd_start() {
   local session="" cwd="" task words
   while (($#)); do
@@ -843,6 +919,35 @@ cmd_start() {
   pane=$(launch "$cwd" "$session" "$city" "" -- "$task") || exit 1
   tmux set-option -p -t "$pane" @omo_task 1
   printf '%s\n' "$pane"
+}
+
+# Prints the tmux session names every machine uses; push (on the Mac) sends them over hc to the machines that take
+# moves, those with a slot limit in agent-state, or only to <machine> when it is one of them. The others (a client's
+# server) never get them: the names say which clients there are.
+cmd_tmux_names() {
+  local names boxes box hc
+  case ${1:-} in
+    "")
+      tmux_names
+      return
+      ;;
+    push) ;;
+    *) die "usage: omo-sessions tmux-names [push [<machine>]]" ;;
+  esac
+  [[ $(uname) == Darwin ]] || die "tmux-names push sends the Mac's names; run it on the Mac"
+  names=$(tmux_names_here)
+  [[ -n $names ]] || die "no tmux session here stands for a project folder"
+  boxes=$(agent_state /api/capacity | jq -r --arg self "$(self_machine)" '.[] | select(.slots != null and .machine != $self) | .machine') ||
+    die "agent-state isn't answering at $agent_state_url"
+  for box in $boxes; do
+    hc=$(hc_machine "$box")
+    [[ -n $hc ]] || continue
+    [[ -z ${2:-} || $2 == "$box" || $2 == "$hc" ]] || continue
+    if printf '%s\n' "$names" | hc exec --on "$hc" --stdin --timeout 15 sh -c \
+      'd=${OMO_SESSIONS_DIR:-$HOME/.local/state/omo-sessions}; mkdir -p "$d" && cat >"$d/tmux-names.tmp" && mv "$d/tmux-names.tmp" "$d/tmux-names"'; then
+      echo "sent $(grep -c . <<<"$names") tmux session names to $box"
+    fi
+  done
 }
 
 # A started task's session names its window after the work (the hook below reminds it).
@@ -1169,6 +1274,8 @@ case $command in
   late) cmd_late "$@" ;;
   start) cmd_start "$@" ;;
   title) cmd_title "$@" ;;
+  tmux-names) cmd_tmux_names "$@" ;;
+  tmux-session) tmux_session_for "${1:-$PWD}" ;;
   hook) cmd_hook ;;
   deliver) cmd_deliver "$@" ;;
   snapshot) cmd_snapshot ;;
