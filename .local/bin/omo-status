@@ -100,7 +100,11 @@
 #                                    (run by tmux's hooks in tab mode: opens a new window's tab, closes the tab of a
 #                                     window that closed, and puts a tab moved to another window back; on a Herdr
 #                                     machine it notes the session for the Mac, whose follow agent runs
-#                                     omo-status tabs-pending <machine>)
+#                                     omo-status tabs-pending <machine>, which also names the tabs and spaces that
+#                                     machine's label_tabs and retitle asked for)
+#        omo-status retitle <name> <terminal>...
+#                                    (owt title: the Herdr tabs showing these terminals, and the spaces made for
+#                                     them, are named <name>; on a Herdr machine, by the Mac's follow agent)
 #
 # list, panes, show, next and spaces also cover the tmux of each Herdr machine
 # herdr-core is connected to (`hc machine ls`): there this script runs, through
@@ -335,9 +339,36 @@ report_body() {
 label_tabs() {
   local label=$1 last=$2 tabs
   shift 2
+  if ! command -v herdr-app >/dev/null; then
+    herdr_request label "$label" "$last" "$@"
+    return 0
+  fi
   tabs=$(herdr-app ls 2>/dev/null | jq -r --argjson t "$(printf '%s\n' "$@" | jq -R . | jq -cs .)" --arg last "$last" \
     '.spaces[].tabs[] | select(any(.terminals[]; .terminal as $a | $t | index($a))) | select((.name | test("^[0-9]+$")) or .name == $last) | .id')
   for tab in $tabs; do herdr-app "do" tab.rename --id "$tab" --name "$label" >/dev/null 2>&1; done
+}
+
+# owt title: names the Herdr tabs showing any of these terminals <name>, and the spaces whose every terminal is one of
+# them (the spaces made for them). A terminal Herdr hasn't placed yet (a workspace another machine started a moment
+# ago) is waited for, at most 5 s. Prints what it renamed.
+herdr_retitle() {
+  local name=$1 terms layout id tabs=0 spaces=0 end=$((SECONDS + 5))
+  shift
+  terms=$(printf '%s\n' "$@" | jq -R . | jq -cs .)
+  while :; do
+    layout=$(herdr-app ls 2>/dev/null) || return 0
+    jq -e --argjson t "$terms" 'any(.spaces[].tabs[].terminals[]; .terminal as $a | $t | index($a))' <<<"$layout" >/dev/null && break
+    ((SECONDS < end)) || break
+    sleep 0.2
+  done
+  for id in $(jq -r --argjson t "$terms" '.spaces[].tabs[] | select(any(.terminals[]; .terminal as $a | $t | index($a))) | .id' <<<"$layout"); do
+    herdr-app "do" tab.rename --id "$id" --name "$name" >/dev/null 2>&1 && tabs=$((tabs + 1))
+  done
+  for id in $(jq -r --argjson t "$terms" \
+    '.spaces[] | select([.tabs[].terminals[].terminal] | length > 0 and all(. as $a | $t | index($a))) | .id' <<<"$layout"); do
+    herdr-app "do" space.rename --id "$id" --name "$name" >/dev/null 2>&1 && spaces=$((spaces + 1))
+  done
+  echo "$spaces Herdr space(s), $tabs tab(s) renamed"
 }
 
 send_report() {
@@ -961,6 +992,16 @@ tab_terminal() {
 tabs_request() {
   mkdir -p "${tabs_tick%/*}"
   printf '%s\n' "$1" >>"${tabs_tick%/*}/pending"
+  touch "$tabs_tick"
+}
+
+# Nor can it name a tab or a space: label_tabs and retitle note what they would do in requests, a line of
+# \x1f-separated fields each ("label <label> <last> <terminal>..." or "retitle <name> <terminal>..."), and touch the
+# tabs tick, so the Mac's follow agent carries them out at once (tabs-pending), the terminals as that machine's.
+herdr_request() {
+  local IFS=$'\x1f'
+  mkdir -p "${tabs_tick%/*}"
+  printf '%s\n' "$*" >>"${tabs_tick%/*}/requests"
   touch "$tabs_tick"
 }
 
@@ -1837,6 +1878,34 @@ case ${1:-} in
       mv "$d/pending" "$d/pending.$$" && sort -u "$d/pending.$$" && rm -f "$d/pending.$$"'); do
       tabs_sync "$machine/$name"
     done
+    # And the names its tabs and spaces should take (herdr_request), in the order they were asked for.
+    while IFS=$'\x1f' read -r -a request; do
+      terms=()
+      case ${request[0]:-} in
+        label)
+          for term in "${request[@]:3}"; do terms+=("$machine/$term"); done
+          ((${#terms[@]})) && label_tabs "${request[1]}" "${request[2]}" "${terms[@]}"
+          ;;
+        retitle)
+          for term in "${request[@]:2}"; do terms+=("$machine/$term"); done
+          ((${#terms[@]})) && herdr_retitle "${request[1]}" "${terms[@]}" >/dev/null
+          ;;
+      esac
+    done < <(hc exec --on "$machine" --timeout 5 sh -c 'd="${XDG_STATE_HOME:-$HOME/.local/state}/omo-status/tabs"
+      [ -f "$d/requests" ] || exit 0
+      mv "$d/requests" "$d/requests.$$" && cat "$d/requests.$$" && rm -f "$d/requests.$$"')
+    ;;
+  retitle)
+    # owt title: these terminals' Herdr tabs, and the spaces made for them, take the workspace's title.
+    title=${2:?title required}
+    shift 2
+    (($#)) || exit 0
+    if command -v herdr-app >/dev/null; then
+      herdr_retitle "$title" "$@"
+    else
+      herdr_request retitle "$title" "$@"
+      echo "asked the Mac to rename this machine's Herdr spaces and tabs"
+    fi
     ;;
   ack)
     pane=${2:?pane id required} machine=""

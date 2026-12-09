@@ -91,7 +91,8 @@ Usage (run from anywhere inside the repo):
         session's work moved from another machine is picked up.
   owt open <name>      Open a tmux window (or Herdr space) running the agent in an existing workspace
   owt title <words>    Title the tmux windows and Herdr spaces and tabs of the workspace you are in
-                       with one to three words naming the work (owt title imap timeouts).
+                       with one to three words naming the work (owt title imap timeouts). On
+                       another machine, the Mac's omo-status follow agent renames its Herdr spaces.
                        The agent does this itself; owt open reuses the saved title.
   owt hook             omo UserPromptSubmit hook (wired in ~/.omo/agent/hooks.json):
                        inside a workspace, tells the agent its tab title with each
@@ -279,16 +280,6 @@ ws_tabs() {
   started="$(ws_terminals "$1")" || return 0
   herdr-app ls 2>/dev/null | jq -r --argjson t "${started:-[]}" \
     '.spaces[].tabs[] | select(any(.terminals[]; .terminal as $a | $t | index($a))) | .id' | sort -u
-}
-
-# Herdr spaces whose every terminal started in a workspace (the spaces owt opened
-# for it), one id per line.
-ws_spaces() {
-  local started
-  command -v herdr-app >/dev/null && command -v hc >/dev/null && command -v jq >/dev/null || return 0
-  started="$(ws_terminals "$1")" || return 0
-  herdr-app ls 2>/dev/null | jq -r --argjson t "${started:-[]}" \
-    '.spaces[] | select([.tabs[].terminals[].terminal] | length > 0 and all(. as $a | $t | index($a))) | .id'
 }
 
 # tmux windows with a pane open in a workspace, one id per line. tmux reports
@@ -516,8 +507,13 @@ launch() {
       || die "Herdr did not open a space: $made"
     say "opened Herdr space '$window' running $OWT_AGENT"
   elif in_remote_herdr; then
-    hc run --bg --keep --no-parent --cwd "$dir" --label "herdr.space=$(herdr_id sp)" --label "herdr.tab=$(herdr_id tb)" \
-      -- "$OWT_AGENT" "${args[@]}" >/dev/null || die "hc did not start $OWT_AGENT"
+    local started
+    started="$(hc run --bg --keep --no-parent --json --cwd "$dir" --label "herdr.space=$(herdr_id sp)" --label "herdr.tab=$(herdr_id tb)" \
+      -- "$OWT_AGENT" "${args[@]}")" || die "hc did not start $OWT_AGENT"
+    # Herdr names the space after the folder; a saved title goes on it through the Mac, as owt title does.
+    if [[ "$window" != "$name" ]] && command -v omo-status >/dev/null && command -v jq >/dev/null; then
+      omo-status retitle "$window" "$(jq -r '.address' <<<"$started")" >/dev/null || true
+    fi
     say "opened a Herdr space running $OWT_AGENT"
   else
     say "not in tmux; start with: cd $(printf '%q' "$dir") && $OWT_AGENT$(printf ' %q' "${args[@]}")"
@@ -635,9 +631,9 @@ cmd_open() {
   launch "$name" "$dir"
 }
 
-# Title the tmux windows and Herdr tabs of the current workspace with what is being worked on.
+# Title the tmux windows and Herdr spaces and tabs of the current workspace with what is being worked on.
 cmd_title() {
-  local name dir title words=() win tab space renamed=0 tabs=0 spaces=0
+  local name dir title words=() win renamed=0 terminals started=() herdr=""
   name="$(current_ws)" || die "not inside an owt workspace"
   dir="$(ws_dir "$name")"
   [[ -d "$dir" ]] || die "no workspace at $dir"
@@ -651,13 +647,15 @@ cmd_title() {
     tmux rename-window -t "$win" "$title"
     renamed=$((renamed + 1))
   done < <(ws_windows "$dir")
-  while read -r tab; do
-    herdr-app "do" tab.rename --id "$tab" --name "$title" >/dev/null && tabs=$((tabs + 1))
-  done < <(ws_tabs "$dir")
-  while read -r space; do
-    herdr-app "do" space.rename --id "$space" --name "$title" >/dev/null && spaces=$((spaces + 1))
-  done < <(ws_spaces "$dir")
-  say "titled '$name' as '$title' ($renamed tmux window(s), $spaces Herdr space(s), $tabs tab(s) renamed)"
+  # Herdr's spaces and tabs showing terminals started in the workspace, renamed by omo-status: here, or from another
+  # machine through the Mac, which alone has the Herdr app. A tab mode tab shows a tmux window, and omo-status
+  # relabels it after the window's new name.
+  if command -v omo-status >/dev/null && command -v hc >/dev/null && command -v jq >/dev/null; then
+    terminals="$(ws_terminals "$dir")" || terminals="[]"
+    read -ra started <<<"$(jq -r '.[]?' <<<"${terminals:-[]}" 2>/dev/null | tr '\n' ' ')"
+    if [[ ${#started[@]} -gt 0 ]]; then herdr="$(omo-status retitle "$title" "${started[@]}")" || herdr=""; fi
+  fi
+  say "titled '$name' as '$title' ($renamed tmux window(s)${herdr:+; $herdr})"
 }
 
 # omo UserPromptSubmit hook. Inside a workspace it hands the agent the tab's
