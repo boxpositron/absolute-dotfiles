@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # pbcopy -- macOS-style clipboard copy for this headless box.
 #
+# With a clipshare key (~/.config/clipshare/key) the text goes to the clipboard
+# your machines share through agent-state: it reaches the Mac's clipboard even
+# when no terminal is attached (an agent in a detached tmux pane, a Herdr
+# terminal), and `pbpaste` on any of them gives it back.
+#
 # There is no X/Wayland display here, so xclip/xsel cannot reach a clipboard.
-# Instead we use OSC 52: the text is handed to the terminal emulator on the
+# Instead we also use OSC 52: the text is handed to the terminal emulator on the
 # other end of the SSH connection, which puts it on YOUR machine's clipboard.
 #
 #   ls -la | pbcopy
@@ -10,19 +15,32 @@
 
 set -euo pipefail
 
+# Keep trailing newlines: $(...) would strip them.
+text=$(cat; printf x)
+text=${text%x}
+
+if [[ -r ${XDG_CONFIG_HOME:-$HOME/.config}/clipshare/key ]] && command -v clipshare >/dev/null 2>&1; then
+    printf %s "$text" | clipshare copy || true
+fi
+
 # A real local display (rare here, but free to support).
 if [[ -n "${DISPLAY:-}" ]] && command -v xclip >/dev/null 2>&1; then
-    exec xclip -selection clipboard
+    printf %s "$text" | xclip -selection clipboard
+    exit
 fi
 if [[ -n "${WAYLAND_DISPLAY:-}" ]] && command -v wl-copy >/dev/null 2>&1; then
-    exec wl-copy
+    printf %s "$text" | wl-copy
+    exit
 fi
 
 # Inside tmux: load-buffer -w fills the tmux paste buffer and, because
 # set-clipboard is on, forwards OSC 52 out to the terminal emulator.
 if [[ -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
-    exec tmux load-buffer -w -
+    printf %s "$text" | tmux load-buffer -w -
+    exit
 fi
 
-# Bare SSH: emit OSC 52 straight at the controlling terminal.
-{ printf '\033]52;c;'; base64 | tr -d '\n'; printf '\a'; } > /dev/tty
+# Bare SSH: emit OSC 52 straight at the controlling terminal, when there is one.
+if { : > /dev/tty; } 2>/dev/null; then
+    { printf '\033]52;c;'; printf %s "$text" | base64 | tr -d '\n'; printf '\a'; } > /dev/tty
+fi

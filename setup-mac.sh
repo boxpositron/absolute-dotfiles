@@ -385,6 +385,14 @@ step_ai() {
     else
         run "$HOME/.local/bin/omo-memory-sync" install
     fi
+    # The shared clipboard starts once this Mac has its key (clipshare key init, or key import).
+    if [[ -f $HOME/Library/LaunchAgents/dev.dotfiles.clipshare.plist ]]; then
+        info "clipshare already watching"
+    elif [[ -f $HOME/.config/clipshare/key ]]; then
+        run "$HOME/.local/bin/clipshare" install
+    else
+        info "clipshare has no key yet: clipshare key init, then clipshare install"
+    fi
 }
 
 # Prints the casks in a Brewfile whose app is already installed, but not by

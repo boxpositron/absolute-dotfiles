@@ -3,12 +3,20 @@
 # copies as OSC 52 with a blank clipboard name (ESC]52;;...), which mosh 1.4
 # drops; this writes the copied text (stdin) to every client terminal of the
 # tmux server as ESC]52;c;...BEL, the form mosh, Herdr and Ghostty all accept.
+# With a clipshare key it also shares the copy, so pbpaste on every machine
+# gives it back.
 #
 # Usage: printf %s text | tmux-osc52   (set by .tmux-server.conf as copy-command)
 
-data=$(base64 | tr -d '\n')
-[[ -n $data ]] || exit 0
+text=$(cat; printf x)
+text=${text%x}
+[[ -n $text ]] || exit 0
+if [[ -r ${XDG_CONFIG_HOME:-$HOME/.config}/clipshare/key ]] && command -v clipshare >/dev/null 2>&1; then
+  printf %s "$text" | clipshare copy &
+fi
+data=$(printf %s "$text" | base64 | tr -d '\n')
 while read -r tty; do
   [[ -w $tty ]] && printf '\033]52;c;%s\a' "$data" >"$tty"
 done < <(tmux list-clients -F '#{client_tty}' 2>/dev/null)
+wait
 exit 0

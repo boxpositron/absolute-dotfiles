@@ -1,3 +1,18 @@
+# Linux servers are tmux first: an interactive shell there lands in tmux, in the
+# session "main", or in a new session when another terminal already shows "main".
+# Detaching or ending tmux ends the shell; when tmux cannot start, the shell stays.
+# Skipped inside tmux, for `zsh -c`/`-lic` commands (omo-sessions starts panes so),
+# without a terminal, in agents' shells and editors' terminals, and with NO_TMUX=1
+# (e.g. `ssh -t <server> NO_TMUX=1 zsh -l`).
+if [[ $OSTYPE == linux* && -o interactive && -z $TMUX && -z $NO_TMUX && -z $ZSH_EXECUTION_STRING && -t 0 && -t 1 &&
+      -z $PI_CODING_AGENT && -z $CLAUDECODE && -z $VSCODE_PID && -z $INSIDE_EMACS ]] && (( $+commands[tmux] )); then
+    if [[ -n $(tmux list-clients -t '=main' 2>/dev/null) ]]; then
+        tmux new-session && exit
+    else
+        tmux new-session -A -s main && exit
+    fi
+fi
+
 # If you come from bash you might have to change your $PATH.
 # export PATH=$HOME/bin:/usr/local/bin:$PATH
 

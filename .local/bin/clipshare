@@ -1,0 +1,6 @@
+#!/usr/bin/env bun
+// clipshare: one clipboard shared by your machines, end to end encrypted, carried by agent-state.
+// `clipshare` alone prints the commands. The code is in clipshare.d/ beside this file.
+import { main } from "./clipshare.d/main.ts";
+
+process.exit(await main(process.argv.slice(2)));
