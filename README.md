@@ -248,7 +248,7 @@ Global instructions (`CLAUDE.md`, which imports the shared `.config/ai/AGENTS.md
 `owt` gives each agent task its own git worktree, in the style of Conductor. Run it from anywhere inside a repository:
 
 ```bash
-owt new                 # random city name, e.g. ~/worktrees/<repo>/lagos on branch feature/lagos
+owt new                 # a city name nothing uses yet, e.g. ~/worktrees/<repo>/lagos on branch feature/lagos
 owt new PRA-107 PRA-108 # same, and tell the agent which Linear issues to start on
 owt new --task <id>     # same, for Studio tasks (a PRD requirement's task; repeatable): the agent binds its time to them
 owt ls                  # workspaces and their current branches, then the repo's workspaces on other machines
@@ -260,7 +260,7 @@ owt done                # remove the workspace you are in once its work is merge
 owt completion zsh      # the zsh tab completion, which .zshrc sources: commands, flags, workspaces, git refs for --base
 ```
 
-`owt new` fetches its base branch (the `origin` default branch unless you pass `--base`), fast-forwards the local copy of that branch, and starts the workspace from the result; `--no-ff` skips the fetch and fast-forward and uses the ref as it is locally. It then copies local `.env` files, installs dependencies, and opens a tmux window running omo with the workspace conventions: rename the placeholder branch to `feature/<keys>-<slug>` before pushing, title the tab with one to three words naming the work (`owt title`) and update it when the focus changes, and keep the Linear issues' statuses in sync. The title is saved with the worktree, so `owt open` reopens the tab under it. Workspaces share the main checkout's omo memory through a link under `~/.omo/memory/agents/`.
+`owt new` names the workspace after a city that no workspace, `feature/` branch or tmux session goes by yet, in any repo here or on the other machines agent-state knows. It fetches its base branch (the `origin` default branch unless you pass `--base`), fast-forwards the local copy of that branch, and starts the workspace from the result; `--no-ff` skips the fetch and fast-forward and uses the ref as it is locally. It then copies local `.env` files, installs dependencies, and opens a tmux window running omo, with the workspace conventions: rename the placeholder branch to `feature/<keys>-<slug>` before pushing, title the tab with one to three words naming the work (`owt title`) and update it when the focus changes, and keep the Linear issues' statuses in sync. The title is saved with the worktree, so `owt open` reopens the tab under it. Workspaces share the main checkout's omo memory through a link under `~/.omo/memory/agents/`.
 
 Before it opens a tmux window, or hands `owt done --detach`'s cleanup to tmux, `owt` checks that the pane's own tmux server answers, by the server pid in `$TMUX`. When that server's socket was deleted, folder and all, `owt` has tmux make it again (SIGUSR1); when `tmux-rehome` moved it aside, `owt` follows it; and when another tmux server holds the socket, `owt new` stops rather than open the window there.
 

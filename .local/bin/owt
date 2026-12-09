@@ -12,19 +12,54 @@ set -euo pipefail
 
 OWT_ROOT="${OWT_ROOT:-$HOME/worktrees}"
 OWT_AGENT="${OWT_AGENT:-omo}"
+# agent-state, which every machine's collector reports its worktrees to.
+AGENT_STATE_URL="${AGENT_STATE_URL:-http://127.0.0.1:4747}"
 ISSUE_RE='^[A-Za-z][A-Za-z0-9]*-[0-9]+$'
 TASK_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 CITIES=(
-  accra amman antwerp asmara athens austin baku bamako bergen bern bilbao bogota
-  bonn bremen brno cairo cali cork dakar dhaka dublin durban essen faro fes
-  geneva genoa ghent graz hanoi havana helsinki hobart izmir jaipur kabul kano
-  kiev kobe kyoto lagos lahore leeds leon lima linz lisbon lome luanda lusaka
-  lyon madrid malmo manila maputo marseille medan milan minsk mombasa monaco
-  montreal mumbai munich nagoya nairobi nantes naples nice odessa osaka oslo
-  ottawa oulu padua paris perth porto prague quito rabat riga rome rotterdam
-  salvador seoul seville sofia split surat sydney taipei tallinn tampere
-  tangier tbilisi tokyo toledo toronto tunis turin utrecht valencia vienna
-  vilnius warsaw yerevan zagreb zurich
+  aachen aalborg aarhus aberdeen abuja acapulco accra addis adelaide agadir agra ahmedabad alexandria algiers alicante
+  almaty amman amritsar amsterdam anchorage ankara antalya antigua antwerp apia aqaba arequipa arles arusha asheville
+  ashgabat asmara astana asuncion aswan athens atlanta auckland augsburg austin aveiro avignon bagan baguio baku
+  ballarat baltimore bamako bandung bangkok bangui banjul barcelona bari barranquilla basel basra batumi beijing
+  beirut belem belfast belgrade bengaluru bergamo bergen berkeley berlin bern bhopal biarritz bilbao bishkek bissau
+  blantyre bodrum bogota boise bologna bolzano bonn bordeaux boston boulder braga brasilia brasov bratislava bremen
+  brest bridgetown brighton brisbane bristol brno bruges brussels bucharest budapest buffalo bujumbura bukhara
+  bulawayo burgas bursa busan cadiz caen cagliari cairns cairo calabar calgary cali canberra cancun caracas cardiff
+  cartagena casablanca castries catania cayenne cebu changsha chania charleston charlotte chengdu chennai chiangmai
+  chicago chisinau chongqing cincinnati cleveland cluj coimbra cologne colombo conakry constanta copenhagen cordoba
+  cork cotonou cuenca curitiba cusco daegu dakar dalian dallas damascus danang darwin davao dayton debrecen delft
+  delhi denpasar denver detroit dhaka dijon dili djibouti dnipro dodoma doha douala dresden dubai dublin dundee
+  dunedin durban dushanbe edinburgh edmonton eindhoven enugu erbil erfurt essen eugene evora exeter fairbanks
+  faisalabad faro fes flagstaff florence fortaleza frankfurt freetown freiburg fresno fukuoka funchal gaborone galle
+  galway gdansk geelong geneva genoa georgetown ghent girona giza glasgow goma gondar gothenburg granada graz grenoble
+  groningen guadalajara guangzhou guayaquil guilin haarlem haifa haiphong hakodate halifax hamburg hangzhou hanoi
+  hanover harar harare harbin hargeisa havana heidelberg helsinki heraklion hiroshima hobart honiara honolulu houston
+  hue hyderabad iasi ibadan iloilo ilorin incheon indore innsbruck inverness ipoh iquitos irkutsk isfahan islamabad
+  istanbul izmir jaffna jaipur jakarta jeddah jeju jos juba juneau kabul kaduna kampala kanazawa kandy kano kaohsiung
+  karachi kathmandu katowice kaunas kazan kelowna kharkiv khartoum khiva khulna kiel kigali kilkenny kingston kinshasa
+  kisumu knoxville kobe kochi kolkata konya krakow kuching kumamoto kumasi kunming kyiv kyoto lagos lahore larnaca
+  lausanne lecce leeds leiden leipzig leon lhasa libreville liege lille lilongwe lima limassol limerick linz lisbon
+  liverpool ljubljana lodz lokoja lome london louisville luanda lubeck lublin lubumbashi lucca lucerne lucknow lugano
+  lund lusaka luxor lviv lyon maastricht macau madison madrid madurai mainz makassar malabo malacca malaga malmo
+  manama manaus manchester mandalay manila maputo maracaibo marrakesh marseille maseru matera mbabane medan medellin
+  mekelle melbourne memphis mendoza merida metz miami milan milwaukee minsk mogadishu mombasa monaco monrovia
+  monterrey montevideo montpellier montreal morelia moshi multan mumbai munich murcia murmansk muscat mwanza mysore
+  nadi nagasaki nagoya nagpur naha nairobi nancy nanjing nantes napier naples nara nashville nassau natal ndola niamey
+  nice nicosia nimes norwich nouakchott noumea nuremberg oakland oaxaca odense odessa olomouc omaha omsk onitsha oran
+  orlando osaka oslo ostrava ottawa oulu oviedo owerri oxford padua palermo pamplona papeete paphos paramaribo paris
+  parma patna patras penang perm perth perugia peshawar phoenix pisa pittsburgh plovdiv plzen podgorica pokhara ponce
+  portland porto potosi potsdam poznan prague praia pretoria providence puebla pune qingdao quebec queenstown
+  queretaro quetta quito rabat raleigh ravenna recife regensburg regina reims rennes reno reykjavik rhodes richmond
+  riga rimini riyadh rome rosario roseau rostock rotorua rotterdam rouen sacramento saigon salamanca salerno salta
+  salvador salzburg samara samarkand santander santiago santos sapporo sarajevo saskatoon savannah seattle sedona
+  segovia semarang sendai seoul seville sfax shanghai sharjah shenyang shenzhen shimla shiraz sialkot sibiu siena
+  skopje sochi sofia split spokane stavanger stockholm strasbourg stuttgart sucre surabaya surat suva suzhou swansea
+  sydney sylhet szczecin szeged tabriz tacoma taichung tainan taipei takoradi tallinn tamale tampa tampere tangier
+  tarragona tartu tashkent tbilisi tehran thimphu tianjin tijuana timisoara tirana tokyo toledo tomsk toronto torun
+  toulouse townsville trabzon trento trier trieste tripoli tromso trujillo tucson tulsa tunis turin turku udaipur
+  ulsan uppsala ushuaia utrecht valdivia valencia valletta valparaiso vancouver varanasi varna venice veracruz verona
+  victoria vienna vientiane vigan vilnius warri warsaw weimar wellington willemstad windhoek winnipeg wroclaw wuhan
+  xiamen yangon yaounde yerevan yogyakarta yokohama york zagreb zanzibar zaragoza zurich
 )
 
 die() { printf 'owt: %s\n' "$*" >&2; exit 1; }
@@ -36,7 +71,8 @@ owt: Conductor-style git worktree workspaces for coding agents
 
 Usage (run from anywhere inside the repo):
   owt new [ISSUE-1 ISSUE-2 ...] [--task <id>]... [--name <name>] [--base <ref> | --branch <branch>] [--no-ff] [--no-install] [--no-launch]
-        Create a workspace with a random city name (or <name>) at
+        Create a workspace named after a random city that no workspace, branch or tmux
+        session on any machine goes by yet (or <name>), at
         $OWT_ROOT/<repo>/<name> on placeholder branch feature/<name>, from the
         latest origin default branch (or <ref>). Fetches that branch and
         fast-forwards its local copy first; --no-ff skips both and starts from
@@ -355,14 +391,39 @@ name_taken() {
   [[ -e "$(ws_dir "$1")" ]] || git -C "$(main_root)" show-ref --verify --quiet "refs/heads/feature/$1"
 }
 
-random_name() {
-  local i name
-  for ((i = 0; i < 50; i++)); do
-    name="${CITIES[RANDOM % ${#CITIES[@]}]}"
-    name_taken "$name" || { printf '%s\n' "$name"; return; }
+# Names a new workspace must not take, one per line, repeats included: the workspaces of every repo here and, from
+# agent-state, on the other machines; the repo's feature/<name> branches here and on origin; this machine's tmux
+# sessions and windows. A name another repo or machine uses clashes as much as one used here: omo sessions, tmux,
+# Herdr spaces and moves between machines all go by the bare name.
+taken_names() {
+  local dir
+  for dir in "$OWT_ROOT"/*/*/; do
+    dir="${dir%/}"
+    printf '%s\n' "${dir##*/}"
   done
+  curl -fsS -m 3 "$AGENT_STATE_URL/api/worktrees" 2>/dev/null |
+    jq -r '.[].path | select(test("/worktrees/[^/]+/[^/]+$")) | split("/") | last' 2>/dev/null || true
+  git for-each-ref --format='%(refname)' refs/heads/feature refs/remotes/origin/feature 2>/dev/null | sed 's|.*/feature/||' || true
+  if command -v tmux >/dev/null; then
+    tmux list-sessions -F '#{session_name}' 2>/dev/null || true
+    tmux list-windows -a -F '#{window_name}' 2>/dev/null || true
+  fi
+}
+
+# A city nothing goes by yet (taken_names), else the first free <city>-<n> of a random one.
+random_name() {
+  local taken city free=() i
+  taken=$'\n'"$(taken_names | sort -u)"$'\n'
+  for city in "${CITIES[@]}"; do
+    [[ "$taken" == *$'\n'"$city"$'\n'* ]] || free+=("$city")
+  done
+  if [[ ${#free[@]} -gt 0 ]]; then
+    printf '%s\n' "${free[RANDOM % ${#free[@]}]}"
+    return
+  fi
+  city="${CITIES[RANDOM % ${#CITIES[@]}]}"
   for ((i = 2; ; i++)); do
-    name_taken "$name-$i" || { printf '%s\n' "$name-$i"; return; }
+    [[ "$taken" == *$'\n'"$city-$i"$'\n'* ]] || { printf '%s\n' "$city-$i"; return; }
   done
 }
 
@@ -619,9 +680,7 @@ cmd_hook() {
   printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"%s"}}\n' "$context"
 }
 
-# This machine's name in agent-state, which every machine's collector reports its worktrees to: the machine whose
-# host is this one. Empty when agent-state isn't running here.
-AGENT_STATE_URL="${AGENT_STATE_URL:-http://127.0.0.1:4747}"
+# This machine's name in agent-state: the machine whose host is this one. Empty when agent-state isn't running here.
 this_machine() {
   curl -fsS -m 3 "$AGENT_STATE_URL/api/state" 2>/dev/null \
     | jq -r --arg h "$(hostname -s)" 'first(.machines[] | select((.host | split(".")[0]) == $h) | .name) // empty' 2>/dev/null || true
@@ -995,8 +1054,8 @@ case "${1:-}" in
   done) shift; cmd_done "$@" ;;
   open) shift; cmd_open "$@" ;;
   title) shift; cmd_title "$@" ;;
-  # A random city from the list workspaces are named from; omo-sessions names picker-started tasks with it.
-  city) printf '%s\n' "${CITIES[RANDOM % ${#CITIES[@]}]}" ;;
+  # A city no workspace, branch or tmux session goes by yet, as owt new picks; omo-sessions names picker-started tasks with it.
+  city) random_name ;;
   hook) shift; cmd_hook ;;
   ls)   shift; cmd_ls ;;
   all)  shift; cmd_all ;;
