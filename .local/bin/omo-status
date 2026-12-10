@@ -760,12 +760,13 @@ space_of() {
 
 # <argv>: what the tab runs for a session that doesn't exist yet (it makes it), else it attaches to <target>.
 open_space_now() {
-  local session=$1 folder=$2 target=$3 machine=${4:-} key=${4:+$4/}$1 argv=${5:-} space made layout terminal
+  local session=$1 folder=$2 target=$3 machine=${4:-} key=${4:+$4/}$1 argv=${5:-} space made layout terminal rc
   layout=$(herdr-app ls 2>/dev/null)
   if [[ -z $argv ]]; then
     # Tab mode: a tab for each window, the target's shown (tabs_sync_now fails with 3 for a session not in tab mode).
     tabs_sync_now "$key" --all "$target"
-    (($? == 3)) || return 0
+    rc=$?
+    ((rc == 3)) || return "$rc"
     layout=$(herdr-app ls 2>/dev/null)
     terminal=$(herdr_attached "$layout" | awk -F'\t' -v key="$key" '$1 == key { print $2; exit }')
     if [[ -n $terminal ]]; then
@@ -865,6 +866,10 @@ tabs_here() {
   [[ -n $bid ]] || return 0
   [[ $show == %* ]] && show=$(tmux display-message -p -t "$show" '#{window_id}' 2>/dev/null)
   [[ $show == @* ]] || show=""
+  # A session keeps the folder it was made in, which may have gone since (a finished worktree), and Herdr starts no
+  # terminal in a missing folder: the shown window's folder stands in, else home.
+  [[ -d $folder ]] || folder=$(tmux display-message -p -t "${show:-$bid}" '#{pane_current_path}' 2>/dev/null)
+  [[ -d $folder ]] || folder=$HOME
   windows=$(tmux list-windows -t "$bid" -F '#{window_id}')
   now=$(date +%s)
   while IFS=$'\t' read -r tname tid tcur tclients tcreated; do
@@ -1035,8 +1040,8 @@ tabs_sync() {
 }
 
 tabs_sync_now() {
-  local key=$1 all=${2:-} show=${3:-} machine="" name=$1 prefix="" plan kind a b c layout space folder="" made
-  local map=$'\n' order="" opened=0 index=1 window term tab line
+  local key=$1 all=${2:-} show=${3:-} machine="" name=$1 prefix="" plan kind a b c layout space folder="" made err
+  local map=$'\n' order="" opened=0 failed=0 index=1 window term tab line
   [[ $key == */* ]] && machine=${key%%/*} name=${key#*/} prefix=$machine/
   plan=$(tabs_at "$machine" tabs_here "$name" "$all" "$show") || return 0
   [[ $plan == off ]] && return 3
@@ -1059,6 +1064,15 @@ tabs_sync_now() {
         else
           made=$(herdr-app "do" space.new --name "$name" --folder "$folder" ${machine:+--machine "$machine"} --tab "$c" \
             --argv "$(tab_argv "$b")" --focus false) || continue
+        fi
+        # Herdr answers a refusal with {"error": ...} and exit 0.
+        err=$(jq -r '.error // empty' <<<"$made")
+        if [[ -n $err ]]; then
+          printf 'omo-status: Herdr opened no tab for %s: %s\n' "$key" "$err" >&2
+          failed=1
+          continue
+        fi
+        if [[ -z $space ]]; then
           space=$(jq -r '.space // empty' <<<"$made")
           [[ -n $space ]] && printf '%s\t%s\n' "$key" "$space" >>"$spaces_file"
         fi
@@ -1091,7 +1105,7 @@ tabs_sync_now() {
     term=$(awk -v w="$show" '$1 == w { print $2; exit }' <<<"$map")
     [[ -n $term ]] && herdr-app "do" pane.focus --terminal "$term" >/dev/null
   fi
-  return 0
+  return "$failed"
 }
 
 # Ends tab mode's tabs for tmux session <key> ("<machine>/<session>" on a Herdr machine): the tab you are on (else the
@@ -1776,7 +1790,7 @@ case ${1:-} in
       herdr-app "do" pane.focus --terminal "${machine:+$machine/}$terminal" >/dev/null
     elif [[ -n $tab ]]; then
       # Tab mode: the window's tab opens, even one you closed.
-      tabs_sync "${machine:+$machine/}$session" "" "$tab"
+      tabs_sync "${machine:+$machine/}$session" "" "$tab" || exit 1
     else
       open_space "$session" "$folder" "$pane" "$machine"
     fi
