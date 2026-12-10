@@ -34,7 +34,8 @@
 // Questions with their options, titles and replies come from agent-state (127.0.0.1:4747, through the
 // board tunnel), matched by omo session id, which names each omo pane's transcript (@omo_transcript).
 // Answers go through agent-state's
-// reply route to the session's board extension, the path Telegram replies take: the answer to an open
+// reply route to the session's board extension: straight from this machine's agent-state when the session listens
+// there, else through the board hub, the path Telegram replies take. The extension makes it the answer to an open
 // question, else the next prompt, or a steer while it works.
 //
 // Like jobs-tmux, a hidden copy beside the status bar (props {headless: true}) does the reading, the moment
@@ -211,8 +212,8 @@ function planLine(r) {
 
 // The questions open in an agent-state session, each {header?, question, multiSelect?, options, askedAt, deadlineAt?,
 // required?} (older collectors leave the last two out).
-// Why a card offers no reply: the session isn't on the board hub, which every reply from here goes through.
-const offBoard = (it) => `This session on ${it.at} isn't on the board, so a reply from here can't reach it: answer it in its pane.`;
+// Why a card offers no reply: the session neither listens to this machine's agent-state nor is on the board hub.
+const offBoard = (it) => `This session on ${it.at} isn't listening here or on the board, so a reply from here can't reach it: answer it in its pane.`;
 
 const questionsOf = (d) => (d.openQuestions ?? []).flatMap((q) =>
   (q.items?.length ? q.items : q.questions.map((question) => ({ question, options: [] })))
@@ -398,15 +399,16 @@ export default class PriorityQueue extends View {
       if (!it.sid) continue;
       const activity = bySid.get(it.sid)?.lastActivity;
       let d = this.details.get(it.sid);
-      if (d?.activity !== activity || d.board === undefined) {
+      if (d?.activity !== activity || !d.board) {
         const r = await sh("curl", ["-s", "-m", "5", `${AGENT_STATE}/api/sessions/${encodeURIComponent(it.at)}/${encodeURIComponent(it.sid)}`]);
         try {
           const full = JSON.parse(r.stdout);
           if (full?.sid) {
-            // A reply goes through the board hub, which reaches only the sessions live on it (boardState): one on a
-            // machine not connected to the board takes no reply, so its card says so rather than failing on send.
+            // A reply reaches a session listening to this machine's agent-state straight from there (listening), and
+            // any other through the board hub, which reaches only the sessions live on it (boardState). One that is
+            // neither takes no reply, so its card says so rather than failing on send.
             d = { activity, name: full.name ?? null, questions: questionsOf(full), reply: (full.lastReply?.text ?? "").slice(0, MAX_TEXT),
-              board: full.boardState != null };
+              board: full.listening === true || full.boardState != null };
             this.details.set(it.sid, d);
           }
         } catch {}
