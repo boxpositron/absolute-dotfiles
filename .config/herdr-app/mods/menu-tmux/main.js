@@ -8,7 +8,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec } from "herdr";
-import { modalFrame, caps, mono } from "./hud.js";
+import { modalFrame, caps, mono, TEXT, HEIGHT } from "./hud.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -128,9 +128,9 @@ export default class Menu extends View {
     return h_flex()
       .id(`mi-${i}`)
       .relative()
-      .h(30)
+      .h(HEIGHT.row)
       .px(10)
-      .gap(9)
+      .gap(10)
       .items_center()
       .justify_between()
       .text_color(tone)
@@ -145,11 +145,11 @@ export default class Menu extends View {
       .child(svg(menuIcon(it[1])).size(14).flex_none().text_color(bad ? t.ansi1 : hot ? t.accent : t.muted))
       // "Send back to <name>" keeps the terminal's own name in its own case.
       .child(parked
-        ? h_flex().flex_1().min_w(0).gap(5).items_center().overflow_hidden()
-            .child(caps("Send back to", 14, 600).flex_none())
-            .child(div().min_w(0).truncate().text_size(12.8).child(it[0].slice("Send back to ".length)))
-        : div().flex_1().min_w(0).truncate().child(caps(it[0], 14, 600)))
-      .child(div().flex_none().font_family(mono()).text_size(10.5).text_color(t.dim).child(shortcut(it[1], it[2])));
+        ? h_flex().flex_1().min_w(0).gap(6).items_center().overflow_hidden()
+            .child(caps("Send back to", TEXT.name, 600).flex_none())
+            .child(div().min_w(0).truncate().text_size(TEXT.body).child(it[0].slice("Send back to ".length)))
+        : div().flex_1().min_w(0).truncate().child(caps(it[0], TEXT.name, 600)))
+      .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(shortcut(it[1], it[2])));
   }
 
   render(cx) {
@@ -162,7 +162,7 @@ export default class Menu extends View {
       .w_full()
       .min_h(0)
       .p(8)
-      .text_size(12.8)
+      .text_size(TEXT.body)
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;

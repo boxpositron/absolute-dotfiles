@@ -15,7 +15,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView, ScrollHandle } from "gpui-base";
 import { exec, home, theme, props, shared, setShared, settings, checking, readTextFile, nextCommand, notify, layout, run } from "herdr";
-import { INK, isHud, display, mono, frame, caps, readout, spinner, button as hudButton, title as hudTitle } from "./hud.js";
+import { INK, isHud, display, mono, frame, caps, readout, spinner, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
 
 // Messages read at the start, and kept.
 const PAGE = 200, KEEP = 400;
@@ -420,25 +420,25 @@ export default class Alfred extends View {
   }
 
   chip(t, text, color) {
-    if (this.hud) return div().relative().px(6).h(16).flex_none().flex().items_center()
+    if (this.hud) return div().relative().px(6).h(HEIGHT.badge).flex_none().flex().items_center()
       .children(frame(4, { bg: tint(color, "14"), line: tint(color, "80") }))
-      .child(caps(text, 11, 700).relative().text_color(color));
-    return div().px(5).h(16).flex().flex_none().items_center().rounded(4).border_1().border_color(tint(color, "66")).text_size(10).text_color(color).child(text);
+      .child(caps(text, TEXT.meta, 700).relative().text_color(color));
+    return div().px(6).h(HEIGHT.badge).flex().flex_none().items_center().rounded(4).border_1().border_color(tint(color, "66")).text_size(TEXT.caption).text_color(color).child(text);
   }
 
   button(t, id, text, { tone, on = false, busy = false, settled = false } = {}) {
     const color = tone ?? t.working;
-    if (settled) return h_flex().id(id).h(22).px(8).flex_none().items_center().text_color(t.dim)
+    if (settled) return h_flex().id(id).h(HEIGHT.control).px(8).flex_none().items_center().text_color(t.dim)
       .when(this.hud, (el) => el.relative().children(frame(5, { line: tint(t.dim, "66") })))
       .when(!this.hud, (el) => el.rounded(5).border_1().border_color(t.border))
-      .child((this.hud ? caps(text, 12, 700) : div().text_size(11.5).child(text)).relative());
-    const icon = busy ? (this.hud ? spinner(color, 11) : svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(color).spin(900)) : null;
+      .child((this.hud ? caps(text, TEXT.small, 700) : div().text_size(TEXT.small).child(text)).relative());
+    const icon = busy ? (this.hud ? spinner(color, 11) : svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(color).spin(PERIOD.quick)) : null;
     if (this.hud) return hudButton(t, id, text, { on, tone: color, icon });
-    return h_flex().id(id).h(22).px(8).gap(5).flex_none().items_center().rounded(5).cursor_pointer()
+    return h_flex().id(id).h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(5).cursor_pointer()
       .when(on, (el) => el.bg(t.accent).text_color(solid(t.background)).hover((s) => s.opacity(0.85)))
       .when(!on, (el) => el.border_1().border_color(tint(color, "80")).text_color(color).hover((s) => s.bg(tint(color, "1f")).text_color(t.foreground)))
       .when(Boolean(icon), (el) => el.child(icon))
-      .child(div().text_size(11.5).font_semibold().child(text));
+      .child(div().text_size(TEXT.small).font_semibold().child(text));
   }
 
   // A message's buttons, row by row as Telegram lays them out. A press on its way spins; a handled message's buttons
@@ -468,12 +468,12 @@ export default class Alfred extends View {
       .when(Boolean(where), (el) => el.child(this.chip(t, where, tone)))
       .child(div().flex_1())
       .when(Boolean(m.reaction), (el) => el.child(this.chip(t, REACTIONS[m.reaction] ?? m.reaction, t.done)))
-      .child(div().flex_none().font_family(mono()).text_size(10.5).text_color(t.dim).child(clock(m.at)))
-      .when(!own && !m.deleted, (el) => el.child(div().id(`reply-${m.mid}`).flex_none().px(4).text_size(10.5).cursor_pointer()
+      .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(clock(m.at)))
+      .when(!own && !m.deleted, (el) => el.child(div().id(`reply-${m.mid}`).flex_none().px(4).text_size(TEXT.meta).cursor_pointer()
         .text_color(replying ? t.accent : m.thread ? t.muted : t.dim).hover((s) => s.text_color(t.accent))
         .tooltip(m.thread ? "Reply to this session" : "Reply to this message")
         .on_click((_e, cx) => this.reply(cx, m))
-        .child(this.hud ? caps("Reply", 11.5, 700) : "Reply")));
+        .child(this.hud ? caps("Reply", TEXT.small, 700) : "Reply")));
     const body = v_flex().relative().gap(6).px(10).py(8).min_w(0)
       .when(this.hud, (el) => el.children(frame(6, own
         ? { bg: tint(t.accent, "14"), line: tint(t.accent, replying ? "e6" : "80") }
@@ -483,11 +483,11 @@ export default class Alfred extends View {
         .bg(own ? tint(t.accent, "14") : t.surface))
       .child(meta.relative())
       .when(Boolean(quoted), (el) => el.child(h_flex().relative().gap(6).pl(8).border_l(2).border_color(tint(t.muted, "80"))
-        .child(div().min_w(0).flex_1().truncate().text_size(11.5).text_color(t.dim).child(snippet(quoted)))))
-      .when(Boolean(m.deleted), (el) => el.child(div().relative().italic().text_size(12).text_color(t.dim).child("Deleted")))
+        .child(div().min_w(0).flex_1().truncate().text_size(TEXT.small).text_color(t.dim).child(snippet(quoted)))))
+      .when(Boolean(m.deleted), (el) => el.child(div().relative().italic().text_size(TEXT.small).text_color(t.dim).child("Deleted")))
       .when(!m.deleted && Boolean(m.media), (el) => el.child(h_flex().relative().gap(6).items_center()
         .child(this.chip(t, mediaLabel(m.media), t.muted))))
-      .when(!m.deleted && Boolean(m.html), (el) => el.child(div().relative().min_w(0).text_size(13).line_height(1.45).text_color(t.foreground)
+      .when(!m.deleted && Boolean(m.html), (el) => el.child(div().relative().min_w(0).text_size(TEXT.body).line_height(1.45).text_color(t.foreground)
         .child(TextView.markdown(`m-${m.mid}`, this.markdown(m)).selectable(true))))
       .when(!m.deleted && (m.buttons?.length ?? 0) > 0, (el) => el.child(div().relative().child(this.buttons(t, m, tone))));
     return h_flex().id(`msg-${m.mid}`).w_full().when(own, (el) => el.pl(28).justify_end()).when(!own, (el) => el.pr(12))
@@ -501,13 +501,13 @@ export default class Alfred extends View {
         .when(!this.hud, (el) => el.rounded(8).border_1().border_color(tint(t.accent, "40")))
         .child(h_flex().relative().gap(6).items_center()
           .child(this.label(t, "Sending", t.muted))
-          .child(this.hud ? spinner(t.muted, 11) : svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.muted).spin(900)))
-        .child(div().relative().text_size(13).text_color(t.muted).child(o.text)));
+          .child(this.hud ? spinner(t.muted, 11) : svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.muted).spin(PERIOD.quick)))
+        .child(div().relative().text_size(TEXT.body).text_color(t.muted).child(o.text)));
   }
 
   typingRow(t) {
     return h_flex().id("typing").gap(8).px(4).py(2).items_center()
-      .child(this.hud ? spinner(t.working, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900))
+      .child(this.hud ? spinner(t.working, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
       .child(this.label(t, "Alfred is working", t.working, 11.5));
   }
 
@@ -521,10 +521,10 @@ export default class Alfred extends View {
       .child(div().size(36).flex().items_center().justify_center()
         .when(this.hud, (el) => el.relative().children(frame(8, { bg: tint(tone, "14"), line: tint(tone, "99") })))
         .when(!this.hud, (el) => el.rounded(18).border_1().border_color(tint(tone, "99")).bg(tint(tone, "14")))
-        .child(!problem && !this.feed.loaded ? (this.hud ? spinner(tone, 16) : svg("mods/workspace-chrome/spinner.svg").size(16).text_color(tone).spin(900))
-          : div().relative().text_size(16).text_color(tone).child(problem ? "!" : "\u2026")))
-      .child(this.hud ? caps(title, 15, 700).text_color(tone) : div().font_semibold().text_color(tone).child(title))
-      .child(div().text_size(12).text_color(t.muted).text_center().child(body))
+        .child(!problem && !this.feed.loaded ? (this.hud ? spinner(tone, 16) : svg("mods/workspace-chrome/spinner.svg").size(16).text_color(tone).spin(PERIOD.quick))
+          : div().relative().text_size(TEXT.title).text_color(tone).child(problem ? "!" : "\u2026")))
+      .child(this.hud ? caps(title, TEXT.title, 700).text_color(tone) : div().font_semibold().text_color(tone).child(title))
+      .child(div().text_size(TEXT.small).text_color(t.muted).text_center().child(body))
       .when(Boolean(problem), (el) => el.child(this.button(t, "retry", "Try again", { tone })
         .on_click((_e, cx) => {
           this.feed.failures = 0;
@@ -630,24 +630,24 @@ export default class Alfred extends View {
     const notice = this.notice && Date.now() - this.notice.at < NOTICE_MS ? this.notice : null;
     const noticeTone = notice ? t[notice.tone] ?? t.muted : null;
     return v_flex().flex_none().px(8).pt(6).pb(8).gap(6).border_t(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
-      .when(Boolean(notice), (el) => el.child(h_flex().id("notice").relative().px(10).py(5).gap(8).items_center().cursor_pointer()
+      .when(Boolean(notice), (el) => el.child(h_flex().id("notice").relative().px(10).py(6).gap(8).items_center().cursor_pointer()
         .when(this.hud, (el) => el.children(frame(5, { bg: tint(noticeTone, "14"), line: tint(noticeTone, "80") })))
         .when(!this.hud, (el) => el.rounded(6).border_1().border_color(tint(noticeTone, "80")).bg(tint(noticeTone, "14")))
         .tooltip("Click to dismiss")
         .on_click((_e, cx) => { this.notice = null; cx.notify(); })
-        .child(div().relative().min_w(0).flex_1().text_size(12).text_color(noticeTone).child(notice.text))))
-      .when(Boolean(quoted), (el) => el.child(h_flex().relative().px(10).py(5).gap(8).items_center()
+        .child(div().relative().min_w(0).flex_1().text_size(TEXT.small).text_color(noticeTone).child(notice.text))))
+      .when(Boolean(quoted), (el) => el.child(h_flex().relative().px(10).py(6).gap(8).items_center()
         .when(this.hud, (el) => el.children(frame(5, { bg: tint(t.accent, "0d"), line: tint(t.accent, "66") })))
         .when(!this.hud, (el) => el.rounded(6).border_1().border_color(tint(t.accent, "66")))
         .child(this.label(t, quoted.thread ? `To ${quoted.thread.machine}${quoted.thread.project ? ` \u00b7 ${quoted.thread.project}` : ""}` : "Replying", t.accent).relative())
-        .child(div().relative().min_w(0).flex_1().truncate().text_size(11.5).text_color(t.muted).child(snippet(quoted)))
+        .child(div().relative().min_w(0).flex_1().truncate().text_size(TEXT.small).text_color(t.muted).child(snippet(quoted)))
         .child(div().id("reply-cancel").relative().flex_none().px(4).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
           .tooltip("Don't reply to it").on_click((_e, cx) => { this.replyTo = null; cx.notify(); })
           .child("\u2715"))))
-      .child(h_flex().h(36).pl(10).pr(5).gap(6).items_center()
+      .child(h_flex().h(HEIGHT.tool).pl(10).pr(6).gap(6).items_center()
         .when(this.hud, (el) => el.relative().children(frame(6, { bg: tint(t.accent, "0d"), line: tint(t.accent, "b3") })))
         .when(!this.hud, (el) => el.rounded(8).border_1().border_color(tint(t.accent, "99")).bg(t.background))
-        .child(Input.new(this.input).relative().flex_1().h_full().text_size(13).text_color(t.foreground))
+        .child(Input.new(this.input).relative().flex_1().h_full().text_size(TEXT.body).text_color(t.foreground))
         .child(this.button(t, "send", this.sending ? "Sending" : "Send", { on: true, busy: this.sending }).relative()
           .on_click((_e, cx) => this.send(cx))));
   }
@@ -672,17 +672,17 @@ export default class Alfred extends View {
     const problem = this.feed.problem;
     const status = problem ? ["Offline", t.blocked] : Date.now() < this.feed.typingUntil ? ["Working", t.working] : s?.loaded || this.feed.loaded ? ["Telegram", t.done] : ["Connecting", t.muted];
     return v_flex().id("alfred").track_focus(this.handle).size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden()
-      .bg(t.background).border_1().border_color(this.hud ? tint(t.accent, "4d") : t.border).text_color(t.foreground).text_size(13)
-      .child(h_flex().h(this.hud ? 46 : 42).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
-        .child(this.hud ? hudTitle(t, "Alfred", 17) : div().font_semibold().child("Alfred"))
+      .bg(t.background).border_1().border_color(this.hud ? tint(t.accent, "4d") : t.border).text_color(t.foreground).text_size(TEXT.body)
+      .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
+        .child(this.hud ? hudTitle(t, "Alfred", TEXT.display) : div().font_semibold().child("Alfred"))
         .when(waiting > 0, (el) => el.child(h_flex().id("waiting").gap(6).items_center().tooltip(`${waiting} message${waiting === 1 ? "" : "s"} with buttons waiting on you`)
           .child(this.hud ? readout(t, waiting, { status: t.blocked, pulse: true }) : this.chip(t, `${waiting} waiting`, t.blocked))))
         .child(div().flex_1())
         .child(h_flex().id("status").gap(6).items_center().tooltip(problem ?? "Messages here and on Telegram are the same chat")
           .child(div().size(7).flex_none().rounded(this.hud ? 0 : 4).bg(status[1])
-            .when(status[0] === "Working", (el) => el.loop("opacity", { from: 0.35, to: 1, period: 1200 })))
+            .when(status[0] === "Working", (el) => el.loop("opacity", { from: 0.35, to: 1, period: PERIOD.quick })))
           .child(this.label(t, status[0], status[1]))))
-      .when(Boolean(problem) && msgs.length > 0, (el) => el.child(div().id("problem").mx(8).mt(6).px(10).py(5).text_size(11.5).text_color(t.blocked)
+      .when(Boolean(problem) && msgs.length > 0, (el) => el.child(div().id("problem").mx(8).mt(6).px(10).py(6).text_size(TEXT.small).text_color(t.blocked)
         .when(this.hud, (el) => el.relative().children(frame(5, { bg: tint(t.blocked, "0f"), line: tint(t.blocked, "80") })))
         .when(!this.hud, (el) => el.rounded(6).border_1().border_color(tint(t.blocked, "80")))
         .child(div().relative().child(`Offline, showing what was read before: ${problem}`))))

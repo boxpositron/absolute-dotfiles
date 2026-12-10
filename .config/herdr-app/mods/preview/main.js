@@ -57,7 +57,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState } from "gpui-base";
 import { exec, home, appHome, theme, props, settings, fonts, watchFolder, readTextFile, notify, openOverlay, closeOverlay, nextCommand, shared, terminals, hc, layout, run as herdrRun } from "herdr";
 import { fileIcon } from "./file-icons.js";
-import { PLATE, isHud, display, frame, modalFrame, caps, button as hudButton } from "./hud.js";
+import { PLATE, isHud, display, frame, modalFrame, caps, button as hudButton, TEXT, HEIGHT } from "./hud.js";
 
 const EDITOR = "files-nvim";
 // Another machine's things, as the Agents tree marks them.
@@ -122,7 +122,7 @@ const DIRECT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"]);
 const CONVERT = new Set(["heic", "heif", "tif", "tiff"]);
 const WORD = new Set(["docx", "doc", "rtf", "rtfd", "odt", "webarchive", "pages"]);
 const QUICKLOOK = new Set(["pptx", "ppt", "xlsx", "xls", "key", "numbers", "odp", "ods", "epub"]);
-const TEXT = new Set([
+const TEXT_EXTS = new Set([
   ...Object.keys(EXT_LANG), "txt", "log", "csv", "tsv", "ini", "conf", "cfg", "env", "lock", "gitignore", "kt", "php", "pl",
   "r", "tex", "rst", "org", "properties", "gradle", "lua", "zig", "graphql", "proto", "text",
 ]);
@@ -134,8 +134,8 @@ function previewable(e) {
   const ext = extOf(e.name);
   if (e.dir) return WORD.has(ext) || QUICKLOOK.has(ext);
   return MD.has(ext) || HTML.has(ext) || ext === "svg" || ext === "pdf" || DIRECT.has(ext) || CONVERT.has(ext) || WORD.has(ext)
-    || QUICKLOOK.has(ext) || TEXT.has(ext) || Boolean(NAME_LANG[e.name]) || TEXT_NAMES.test(e.name)
-    || (e.name.startsWith(".") && TEXT.has(e.name.slice(1)));
+    || QUICKLOOK.has(ext) || TEXT_EXTS.has(ext) || Boolean(NAME_LANG[e.name]) || TEXT_NAMES.test(e.name)
+    || (e.name.startsWith(".") && TEXT_EXTS.has(e.name.slice(1)));
 }
 
 const sameFolder = (p) => p.replace(/^\/private(?=\/(tmp|var|etc)(\/|$))/, "");
@@ -378,7 +378,7 @@ async function buildRemote(path, on, opts = {}) {
   const name = basename(path), ext = extOf(name), dir = dirOf(path);
   const base = { path, name, ext, dir, meta: st, label: LABEL[ext] };
   if (st.dir && !WORD.has(ext) && !QUICKLOOK.has(ext)) return { ...base, kind: "folder", label: "Folder", ...(await listFolder(path, MAX_ENTRIES, on)) };
-  const texty = MD.has(ext) || HTML.has(ext) || TEXT.has(ext) || Boolean(NAME_LANG[name]) || TEXT_NAMES.test(name);
+  const texty = MD.has(ext) || HTML.has(ext) || TEXT_EXTS.has(ext) || Boolean(NAME_LANG[name]) || TEXT_NAMES.test(name);
   if (st.dir || (st.size > MAX_FETCH && !texty)) {
     return { ...base, kind: "info", description: st.dir ? "A document saved as a folder" : fmtSize(st.size),
       message: st.dir ? `This kind of document can't be previewed from ${on}` : `Too big to preview from ${on} (the limit is ${fmtSize(MAX_FETCH)})` };
@@ -472,7 +472,7 @@ async function build(path, opts = {}) {
   else if (ext === "pdf") kind = "pdf";
   else if (WORD.has(ext)) kind = "word";
   else if (QUICKLOOK.has(ext)) kind = "quicklook";
-  else if (TEXT.has(ext)) kind = "text";
+  else if (TEXT_EXTS.has(ext)) kind = "text";
   else if (NAME_LANG[name] || TEXT_NAMES.test(name)) kind = "text";
 
   if (kind === "sniff") {
@@ -488,7 +488,7 @@ async function build(path, opts = {}) {
   }
 
   // An extension the table doesn't map goes to the code view as it is: it may know the language.
-  if (kind === "text") return text(NAME_LANG[name] ?? EXT_LANG[ext] ?? (TEXT.has(ext) ? ext : null));
+  if (kind === "text") return text(NAME_LANG[name] ?? EXT_LANG[ext] ?? (TEXT_EXTS.has(ext) ? ext : null));
 
   if (kind === "markdown") {
     const t = await readText(path, meta.size);
@@ -949,8 +949,8 @@ export default class Preview extends View {
   }
 
   segment(t, id, label, on, onClick) {
-    if (this.hud) return hudButton(t, id, label, { on, h: 22 }).on_click((_e, cx) => onClick(cx));
-    return div().id(id).h(22).px(8).flex().items_center().rounded(5).cursor_pointer().text_size(12)
+    if (this.hud) return hudButton(t, id, label, { on, h: HEIGHT.control }).on_click((_e, cx) => onClick(cx));
+    return div().id(id).h(HEIGHT.control).px(8).flex().items_center().rounded(5).cursor_pointer().text_size(TEXT.small)
       .text_color(on ? t.foreground : t.dim).when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(on ? t.selected : t.hover))
       .on_click((_e, cx) => onClick(cx)).child(label);
   }
@@ -964,9 +964,9 @@ export default class Preview extends View {
       .child(svg(icon).size(12).when(!hud, (s) => s.text_color(target ? t.muted : t.border)).when(hud, (s) => s.relative()));
     return h_flex().flex_none().items_center().gap(1)
       .when(!hud, (el) => el.p(1).rounded(6).bg(t.surface))
-      .when(hud, (el) => el.relative().h(22).px(4).children(frame(5, { bg: t.working + "0f", line: t.working + "59" })))
+      .when(hud, (el) => el.relative().h(HEIGHT.control).px(4).children(frame(5, { bg: t.working + "0f", line: t.working + "59" })))
       .child(arrow("pv-prev", "mods/workspace-chrome/chevron-left.svg", n.prev, "Previous file (\u2190)", -1))
-      .when(n.index >= 0, (el) => el.child(div().px(3).text_size(11).text_color(hud ? t.working : t.dim).when(hud, (e) => e.relative().font_family(monoFont())).child(`${n.index + 1} / ${n.count}`)))
+      .when(n.index >= 0, (el) => el.child(div().px(4).text_size(TEXT.meta).text_color(hud ? t.working : t.dim).when(hud, (e) => e.relative().font_family(monoFont())).child(`${n.index + 1} / ${n.count}`)))
       .child(arrow("pv-next", "mods/workspace-chrome/chevron-right.svg", n.next, "Next file (\u2192)", 1));
   }
 
@@ -982,17 +982,17 @@ export default class Preview extends View {
     if (v?.meta) meta.push(`Modified ${fmtDate(v.meta.mtime)}`);
     if (v?.formatted) meta.push("formatted");
     return v_flex().flex_none().gap(1).px(this.hud && this.zen ? 20 : 12).py(this.hud && this.zen ? 9 : 7).border_b(1).border_color(this.hud ? t.accent + "59" : t.border)
-      .child(h_flex().h(28).gap(6).items_center()
+      .child(h_flex().h(HEIGHT.row).gap(6).items_center()
         .when(Boolean(this.panel), (el) => el.child(this.hud
-          ? hudButton(t, "pv-files", "Files", { icon: svg("mods/workspace-chrome/chevron-left.svg").size(13).relative(), h: 24 })
+          ? hudButton(t, "pv-files", "Files", { icon: svg("mods/workspace-chrome/chevron-left.svg").size(13).relative(), h: HEIGHT.control })
             .tooltip("Back to the file tree (Esc)").on_click(() => this.toTree())
-          : h_flex().id("pv-files").h(24).px(6).gap(4).flex_none().items_center().rounded(6).cursor_pointer()
-            .text_size(12).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Back to the file tree (Esc)")
+          : h_flex().id("pv-files").h(HEIGHT.control).px(6).gap(4).flex_none().items_center().rounded(6).cursor_pointer()
+            .text_size(TEXT.small).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("Back to the file tree (Esc)")
             .on_click(() => this.toTree()).child(svg("mods/workspace-chrome/chevron-left.svg").size(13)).child("Files")))
         .when(this.history.length > 0, (el) => el.child(this.button(t, "pv-back", "mods/workspace-chrome/chevron-left.svg", "Back (Cmd+[)", (cx) => this.back(cx))))
         .child(fileIcon(basename(path), { dir: v?.kind === "folder", open: true, size: 15, color: v?.kind === "folder" ? t.ansi4 : t.muted }))
-        .child(div().min_w(0).truncate().font_semibold().text_color(t.foreground).when(this.hud, (el) => el.font_family(display()).font_weight(700).text_size(15)).child(basename(path)))
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).when(this.hud, (el) => el.font_family(monoFont())).child(this.on ? dirOf(path) : tilde(dirOf(path))))
+        .child(div().min_w(0).truncate().font_semibold().text_color(t.foreground).when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.title)).child(basename(path)))
+        .child(div().flex_1().min_w(0).truncate().text_size(TEXT.small).text_color(t.dim).when(this.hud, (el) => el.font_family(monoFont())).child(this.on ? dirOf(path) : tilde(dirOf(path))))
         .child(h_flex().flex_none().gap(this.hud ? 4 : 1)
           .when(this.canEdit() && !this.zen, (el) => el.child(this.button(t, "pv-edit", "mods/workspace-chrome/square-pen.svg", "Edit in Neovim (Cmd+E)", (cx) => this.edit(cx))))
           .child(this.button(t, "pv-copy", "mods/workspace-chrome/files.svg", "Copy path (Cmd+Shift+C)", () => this.copyPath()))
@@ -1000,18 +1000,18 @@ export default class Preview extends View {
           .when(!this.on || Boolean(v?.local), (el) => el.child(this.button(t, "pv-open", "mods/workspace-chrome/monitor.svg",
             this.on ? "Open a copy with the default app (Cmd+O)" : "Open with the default app (Cmd+O)", () => this.openDefault())))
           .child(this.hud
-            ? this.hudSquare(t, "pv-reload", "Reload (Cmd+R)", (cx) => this.load(cx, true), div().relative().text_size(15).child("\u21bb"))
-            : div().id("pv-reload").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer().text_size(15).text_color(t.muted)
+            ? this.hudSquare(t, "pv-reload", "Reload (Cmd+R)", (cx) => this.load(cx, true), div().relative().text_size(TEXT.title).child("\u21bb"))
+            : div().id("pv-reload").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer().text_size(TEXT.title).text_color(t.muted)
               .hover((st) => st.bg(t.hover)).tooltip("Reload (Cmd+R)").on_click((_e, cx) => this.load(cx, true)).child("\u21bb"))
           .child(this.hud
-            ? this.hudSquare(t, "pv-zen", this.zen ? "Close focus mode (Esc)" : "Focus mode (Cmd+Shift+F)", () => this.toggleZen(), div().relative().font_family(monoFont()).text_size(15).child(this.zen ? ICON_SHRINK : ICON_EXPAND))
+            ? this.hudSquare(t, "pv-zen", this.zen ? "Close focus mode (Esc)" : "Focus mode (Cmd+Shift+F)", () => this.toggleZen(), div().relative().font_family(monoFont()).text_size(TEXT.title).child(this.zen ? ICON_SHRINK : ICON_EXPAND))
             : div().id("pv-zen").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
-              .font_family(monoFont()).text_size(15).text_color(this.zen ? t.foreground : t.muted).hover((st) => st.bg(t.hover))
+              .font_family(monoFont()).text_size(TEXT.title).text_color(this.zen ? t.foreground : t.muted).hover((st) => st.bg(t.hover))
               .tooltip(this.zen ? "Close focus mode (Esc)" : "Focus mode (Cmd+Shift+F)").on_click(() => this.toggleZen())
               .child(this.zen ? ICON_SHRINK : ICON_EXPAND))))
       .child(h_flex().gap(8).items_center()
-        .when(Boolean(this.on), (el) => el.child(this.hud ? caps(this.on, 12).flex_none().text_color(REMOTE) : div().flex_none().text_size(11).text_color(REMOTE).child(this.on)))
-        .child((this.hud ? caps(meta.join("  \u00b7  ") || "\u00a0", 12) : div().text_size(11).child(meta.join("  \u00b7  ") || "\u00a0")).flex_1().min_w(0).truncate().text_color(t.dim))
+        .when(Boolean(this.on), (el) => el.child(this.hud ? caps(this.on, TEXT.small).flex_none().text_color(REMOTE) : div().flex_none().text_size(TEXT.meta).text_color(REMOTE).child(this.on)))
+        .child((this.hud ? caps(meta.join("  \u00b7  ") || "\u00a0", TEXT.small) : div().text_size(TEXT.meta).child(meta.join("  \u00b7  ") || "\u00a0")).flex_1().min_w(0).truncate().text_color(t.dim))
         // On this line, not the first, so a narrow pane (the Files panel) still has room for the name.
         .when(Boolean(toggle), (el) => el.child(h_flex().flex_none().gap(this.hud ? 4 : 2).when(!this.hud, (e) => e.p(2).rounded(7).bg(t.surface))
           .child(this.segment(t, "pv-rendered", "Rendered", this.mode === "rendered", (cx) => this.setMode("rendered", cx)))
@@ -1020,8 +1020,8 @@ export default class Preview extends View {
   }
 
   banner(t, text) {
-    if (this.hud) return div().flex_none().px(12).py(5).bg(t.working + "0f").border_b(1).border_color(t.working + "4d").text_size(11.5).text_color(t.muted).child(text);
-    return div().flex_none().px(12).py(5).bg(t.surface).border_b(1).border_color(t.border).text_size(11.5).text_color(t.muted).child(text);
+    if (this.hud) return div().flex_none().px(12).py(6).bg(t.working + "0f").border_b(1).border_color(t.working + "4d").text_size(TEXT.small).text_color(t.muted).child(text);
+    return div().flex_none().px(12).py(6).bg(t.surface).border_b(1).border_color(t.border).text_size(TEXT.small).text_color(t.muted).child(text);
   }
 
   centered(t, ...children) {
@@ -1029,14 +1029,14 @@ export default class Preview extends View {
   }
 
   card(t, title, lines, symbol) {
-    if (this.hud) return this.centered(t, v_flex().relative().items_center().gap(8).px(28).py(20).children(frame(10, { bg: t.accent + "0d", line: t.accent + "4d" }))
+    if (this.hud) return this.centered(t, v_flex().relative().items_center().gap(8).px(32).py(20).children(frame(10, { bg: t.accent + "0d", line: t.accent + "4d" }))
       .child(svg(symbol ?? "mods/workspace-chrome/file-text.svg").size(34).relative().text_color(t.accent))
-      .child(caps(title, 15, 700).relative().text_color(t.accent))
-      .children(lines.filter(Boolean).map((l) => div().relative().max_w(460).text_size(12).text_color(t.muted).child(l))));
+      .child(caps(title, TEXT.title, 700).relative().text_color(t.accent))
+      .children(lines.filter(Boolean).map((l) => div().relative().max_w(460).text_size(TEXT.small).text_color(t.muted).child(l))));
     return this.centered(t,
       svg(symbol ?? "mods/workspace-chrome/file-text.svg").size(34).text_color(t.dim),
-      div().text_size(14).font_semibold().text_color(t.foreground).child(title),
-      ...lines.filter(Boolean).map((l) => div().max_w(460).text_size(12).text_color(t.muted).child(l)));
+      div().text_size(TEXT.name).font_semibold().text_color(t.foreground).child(title),
+      ...lines.filter(Boolean).map((l) => div().max_w(460).text_size(TEXT.small).text_color(t.muted).child(l)));
   }
 
   // What the Editor shows for the current view and mode, or null when it shows none.
@@ -1104,7 +1104,7 @@ export default class Preview extends View {
   body(t) {
     const v = this.v;
     if (!this.path) return this.card(t, "No file to preview", ["Open one with herdr-preview <path>"]);
-    if (!v) return this.centered(t, (this.hud ? caps(this.loading ? "Loading\u2026" : "", 12.5) : div().text_size(12).child(this.loading ? "Loading\u2026" : "")).text_color(t.dim));
+    if (!v) return this.centered(t, (this.hud ? caps(this.loading ? "Loading\u2026" : "", TEXT.body) : div().text_size(TEXT.small).child(this.loading ? "Loading\u2026" : "")).text_color(t.dim));
     const dir = v.dir;
     switch (v.kind) {
       case "missing":
@@ -1171,7 +1171,7 @@ export default class Preview extends View {
             }
             return v_flex().id(`pv-mm-${i}`).w_full().flex_none().gap(4)
               .child(TextView.markdown(`mm:${v.path}:${i}`, "```\n" + b.text + "\n```").w_full())
-              .child(div().text_size(11).text_color(t.dim).child(`Mermaid couldn't draw this: ${d?.error ?? "not drawn"}`));
+              .child(div().text_size(TEXT.meta).text_color(t.dim).child(`Mermaid couldn't draw this: ${d?.error ?? "not drawn"}`));
           }))));
   }
 
@@ -1222,19 +1222,19 @@ export default class Preview extends View {
   zoomBar(t, z) {
     const zoom = this.zoom, auto = zoom === null;
     const button = (id, label, tip, on, act) => (this.hud
-      ? hudButton(t, id, label, { on, h: 24 }).min_w(26).justify_center()
-      : div().id(id).h(24).min_w(26).px(7).flex_none().flex().items_center().justify_center()
-        .rounded(6).cursor_pointer().text_size(12).text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
+      ? hudButton(t, id, label, { on, h: HEIGHT.control }).min_w(26).justify_center()
+      : div().id(id).h(HEIGHT.control).min_w(26).px(8).flex_none().flex().items_center().justify_center()
+        .rounded(6).cursor_pointer().text_size(TEXT.small).text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
         .hover((s) => s.bg(on ? t.selected : t.hover)).child(label))
       .tooltip(tip).on_click((_e, cx) => act(cx));
     return h_flex().absolute().left(0).right(0).bottom(12).justify_center()
       .child(h_flex().id("pv-zoom").flex_none().items_center().gap(this.hud ? 4 : 2)
-        .when(!this.hud, (el) => el.p(3).rounded(9).bg(t.surface).border_1().border_color(t.border).shadow_lg())
+        .when(!this.hud, (el) => el.p(4).rounded(9).bg(t.surface).border_1().border_color(t.border).shadow_lg())
         .when(this.hud, (el) => el.relative().p(6).children(frame(8, { bg: PLATE, line: t.working + "80" })))
         .child(button("pv-zoom-out", "\u2212", "Zoom out (-)", false, (cx) => this.zoomStep(-1, cx)))
         .child(button("pv-zoom-actual", `${Math.round(z.s * 100)}%`, "Actual size (0)", zoom === 1 || (auto && z.fit > 1), (cx) => this.setZoom(1, cx)).min_w(52))
         .child(button("pv-zoom-in", "+", "Zoom in (+)", false, (cx) => this.zoomStep(1, cx)))
-        .child(div().w(1).h(14).mx(3).bg(this.hud ? t.accent + "59" : t.border))
+        .child(div().w(1).h(14).mx(4).bg(this.hud ? t.accent + "59" : t.border))
         .child(button("pv-zoom-fit", "Fit", "Zoom to fit: the whole image (F)", zoom === "fit" || (auto && z.fit <= 1), (cx) => this.setZoom("fit", cx)))
         .child(button("pv-zoom-width", "Width", "Zoom to page width: fill the pane's width (W)", zoom === "width", (cx) => this.setZoom("width", cx))));
   }
@@ -1244,7 +1244,7 @@ export default class Preview extends View {
     const more = v.total > v.pages.length ? this.banner(t, `Showing the first ${v.pages.length} of ${v.total} pages`) : null;
     return v_flex().flex_1().min_h(0)
       .when(Boolean(more), (el) => el.child(more))
-      .child(v_flex().id("pv-pages").flex_1().min_h(0).overflow_y_scrollbar().items_center().gap(14).py(16)
+      .child(v_flex().id("pv-pages").flex_1().min_h(0).overflow_y_scrollbar().items_center().gap(16).py(16)
         .children(v.pages.map((p, i) => {
           const f = this.fit(p.dims ?? { w: 850, h: 1100 }, maxW, 1e9);
           return div().id(`pv-page-${i}`).flex_none().rounded(4).overflow_hidden().border_1().border_color(t.border).child(image(p.src).w(f.w).h(f.h));
@@ -1255,23 +1255,23 @@ export default class Preview extends View {
     if (this.hud) return v_flex().id("pv-folder").flex_1().min_h(0).overflow_y_scrollbar()
       .children(v.entries.map((e) => {
         const target = `${v.path === "/" ? "" : v.path}/${e.name}`;
-        return h_flex().id(`pv-e-${e.name}`).h(30).flex_none().px(14).gap(10).items_center().cursor_pointer()
+        return h_flex().id(`pv-e-${e.name}`).h(HEIGHT.row).flex_none().px(16).gap(10).items_center().cursor_pointer()
           .border_b(1).border_color(t.accent + "26").hover((s) => s.bg(t.accent + "14")).on_click((_e, cx) => this.navigate(target, cx))
           .child(fileIcon(e.name, { dir: e.dir, color: e.dir ? t.ansi4 : t.muted }))
-          .child(div().flex_1().min_w(0).truncate().font_family(display()).font_weight(600).text_size(14).child(e.name));
+          .child(div().flex_1().min_w(0).truncate().font_family(display()).font_weight(600).text_size(TEXT.name).child(e.name));
       }))
-      .when(v.entries.length === 0, (el) => el.child(caps("This folder is empty", 12).p(14).text_color(t.dim)))
-      .when(v.more, (el) => el.child(caps(`Showing the first ${MAX_ENTRIES} entries`, 11.5).p(14).text_color(t.dim)));
+      .when(v.entries.length === 0, (el) => el.child(caps("This folder is empty", TEXT.small).p(16).text_color(t.dim)))
+      .when(v.more, (el) => el.child(caps(`Showing the first ${MAX_ENTRIES} entries`, TEXT.small).p(16).text_color(t.dim)));
     return v_flex().id("pv-folder").flex_1().min_h(0).overflow_y_scrollbar().p(6)
       .children(v.entries.map((e) => {
         const target = `${v.path === "/" ? "" : v.path}/${e.name}`;
-        return h_flex().id(`pv-e-${e.name}`).h(28).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
+        return h_flex().id(`pv-e-${e.name}`).h(HEIGHT.row).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.navigate(target, cx))
           .child(fileIcon(e.name, { dir: e.dir, color: e.dir ? t.ansi4 : t.muted }))
           .child(div().flex_1().min_w(0).truncate().child(e.name));
       }))
-      .when(v.entries.length === 0, (el) => el.child(div().p(8).text_size(12).text_color(t.dim).child("This folder is empty")))
-      .when(v.more, (el) => el.child(div().p(8).text_size(11).text_color(t.dim).child(`Showing the first ${MAX_ENTRIES} entries`)));
+      .when(v.entries.length === 0, (el) => el.child(div().p(8).text_size(TEXT.small).text_color(t.dim).child("This folder is empty")))
+      .when(v.more, (el) => el.child(div().p(8).text_size(TEXT.meta).text_color(t.dim).child(`Showing the first ${MAX_ENTRIES} entries`)));
   }
 
   render(cx) {
@@ -1291,7 +1291,7 @@ export default class Preview extends View {
     }
     const body = this.body(t);
     return v_flex().id("preview").track_focus(this.handle).size_full().min_h(0).overflow_hidden().rounded(this.hud ? 0 : this.zen ? 10 : 8)
-      .when(!(this.hud && this.zen), (el) => el.bg(this.zen ? solid(t.background) : t.background)).text_color(t.foreground).text_size(13)
+      .when(!(this.hud && this.zen), (el) => el.bg(this.zen ? solid(t.background) : t.background)).text_color(t.foreground).text_size(TEXT.body)
       .when(this.zen && !this.hud, (el) => el.border_1().border_color(t.accent + "99").shadow_2xl())
       .when(this.hud && !this.zen, (el) => el.border_1().border_color(t.accent + "4d"))
       // Focus mode in HUD draws its own cut-corner frame (the dialog has none).

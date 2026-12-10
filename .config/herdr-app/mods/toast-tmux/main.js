@@ -6,7 +6,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { INK, PLATE, frame, caps, button } from "./hud.js";
+import { INK, PLATE, frame, caps, button, TEXT, HEIGHT } from "./hud.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -21,7 +21,7 @@ export default class Toast extends View {
       .id("toast")
       .relative()
       .size_full()
-      .px(18)
+      .px(20)
       .gap(12)
       .items_center()
       .cursor_pointer()
@@ -32,22 +32,22 @@ export default class Toast extends View {
         closeOverlay(p.overlay);
       })
       .when(Boolean(p.icon), (el) => el.child(image(p.icon).relative().w(18).h(18).flex_none()))
-      .child(h_flex().relative().h(18).px(7).flex_none().items_center().text_color(INK)
+      .child(h_flex().relative().h(HEIGHT.chip).px(8).flex_none().items_center().text_color(INK)
         .children(frame(4, { bg: tone }))
-        .child(caps(p.level ?? "info", 12, 700).relative()))
+        .child(caps(p.level ?? "info", TEXT.small, 700).relative()))
       .child(
         v_flex()
           .relative()
           .flex_1()
           .min_w(0)
           .overflow_hidden()
-          .child(caps(login ? `${login[1]} needs a login: run` : p.title ?? "", 15, 700).truncate().text_color(t.foreground))
-          .when(!login && Boolean(p.body), (el) => el.child(div().truncate().text_size(12).text_color(t.muted).child(p.body ?? "")))
+          .child(caps(login ? `${login[1]} needs a login: run` : p.title ?? "", TEXT.title, 700).truncate().text_color(t.foreground))
+          .when(!login && Boolean(p.body), (el) => el.child(div().truncate().text_size(TEXT.small).text_color(t.muted).child(p.body ?? "")))
           .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
-            .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(12).text_color(t.muted).child(command))
-            .child(button(t, "toast-login-copy", this.copied ? "Copied" : "Copy", { h: 20 })
+            .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(TEXT.small).text_color(t.muted).child(command))
+            .child(button(t, "toast-login-copy", this.copied ? "Copied" : "Copy", { h: HEIGHT.small })
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })))),
       )
-      .when(Boolean(p.action?.name), (el) => el.child(button(t, "toast-action", "Open", { on: true, h: 22 })));
+      .when(Boolean(p.action?.name), (el) => el.child(button(t, "toast-action", "Open", { on: true, h: HEIGHT.control })));
   }
 }

@@ -13,7 +13,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, run, notify, nextCommand, terminals } from "herdr";
-import { INK, isHud, mono, display, caps, readout, button as hudButton } from "./hud.js";
+import { INK, isHud, mono, display, caps, readout, button as hudButton, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -322,13 +322,13 @@ export default class Changes extends View {
 
   action(t, id, label, onClick, tone) {
     if (this.hud) return hudButton(t, id, label, { tone }).on_click(() => onClick());
-    return div().id(id).h(22).px(8).flex().flex_none().items_center().rounded(5).border_1().border_color(t.border).text_size(11).text_color(t.muted)
+    return div().id(id).h(HEIGHT.control).px(8).flex().flex_none().items_center().rounded(5).border_1().border_color(t.border).text_size(TEXT.meta).text_color(t.muted)
       .cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => onClick()).child(label);
   }
 
   actions(t) {
     if (!this.open) return null;
-    const bar = h_flex().h(32).flex_none().px(10).gap(6).items_center().border_b(1).border_color(this.hud ? t.accent + "33" : t.border).text_size(11.5);
+    const bar = h_flex().h(HEIGHT.tool).flex_none().px(10).gap(6).items_center().border_b(1).border_color(this.hud ? t.accent + "33" : t.border).text_size(TEXT.small);
     if (this.mode === "commits") {
       const c = this.commits.find((x) => x.sha === this.open);
       if (!c) return null;
@@ -355,6 +355,24 @@ export default class Changes extends View {
     return this.mode === "commits" ? `No commits that aren't on ${main}` : `Nothing here that isn't on ${main}`;
   }
 
+  // Why a view is empty, under empty()'s title; none where the title says it all.
+  emptyWhy() {
+    if (this.error === "Not a git repository") return "The focused pane's folder isn't inside a git repository.";
+    if (this.error || (this.loading && !this.root) || !this.root || !this.info?.fork) return null;
+    const main = short(this.info?.base);
+    if (this.mode === "working") return "The work tree matches the last commit.";
+    if (this.info.branch && this.info.branch === main) return null;
+    return this.mode === "commits" ? `Every commit here is already on ${main}.` : `This branch has nothing that ${main} doesn't have yet.`;
+  }
+
+  // An empty view: what it shows, and why, centred where its diff would be.
+  notice(t) {
+    const title = this.empty(), body = this.emptyWhy();
+    return v_flex().absolute().inset_0().items_center().justify_center().gap(8).px(24)
+      .child(this.hud ? caps(title, TEXT.title, 700).text_color(t.muted).text_center() : div().font_semibold().text_color(t.muted).text_center().child(title))
+      .when(Boolean(body), (el) => el.child(div().text_size(TEXT.small).text_color(t.dim).text_center().child(body)));
+  }
+
   render(cx) {
     if (key() !== this.context) this.refresh(cx);
     const t = theme(), commits = this.mode === "commits", hud = isHud();
@@ -366,51 +384,53 @@ export default class Changes extends View {
     const tips = { working: "The work tree against the last commit", branch: `Everything this branch changes since it left ${main}, uncommitted work included`, commits: `The commits that aren't on ${main}` };
     // netrunner's HUD: the views are buttons (the shown one yellow), the count a readout, a status letter a square tone block.
     const hot = hud ? t.accent + "1f" : t.selected, warm = hud ? t.accent + "0d" : t.hover;
-    const num = (color, text) => div().text_size(11).text_color(color).when(hud, (e) => e.font_family(mono()).font_weight(700)).child(text);
-    return v_flex().id("changes").size_full().min_h(0).rounded(hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(hud ? t.accent + "4d" : t.border).text_color(t.foreground).text_size(13)
-      .child(h_flex().h(42).flex_none().px(10).gap(8).items_center().border_b(1).border_color(hud ? t.accent + "59" : t.border)
-        .child(hud
-          ? h_flex().gap(4).flex_none().children(VIEWS.map(([id, label]) => hudButton(t, `cv-${id}`, label, { on: (this.mode ?? "working") === id, h: 24 })
-            .tooltip(tips[id]).on_click((_e, cx) => this.setView(id, cx))))
-          : h_flex().h(26).p(2).gap(2).flex_none().rounded(7).bg(t.raised).children(VIEWS.map(([id, label]) =>
-            div().id(`cv-${id}`).h(22).px(9).flex().items_center().rounded(5).text_size(11.5).cursor_pointer().tooltip(tips[id])
-              .when((this.mode ?? "working") === id, (el) => el.bg(t.selected).font_medium().text_color(t.foreground))
-              .when((this.mode ?? "working") !== id, (el) => el.text_color(t.dim).hover((s) => s.text_color(t.foreground)))
-              .on_click((_e, cx) => this.setView(id, cx)).child(label))))
-        .child(hud ? readout(t, count) : div().px(5).py(1).flex_none().rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${count} ${commits ? "commit" : "file"}${count === 1 ? "" : "s"}`))
+    const num = (color, text) => div().text_size(TEXT.meta).text_color(color).when(hud, (e) => e.font_family(mono()).font_weight(700)).child(text);
+    return v_flex().id("changes").size_full().min_h(0).rounded(hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(hud ? t.accent + "4d" : t.border).text_color(t.foreground).text_size(TEXT.body)
+      .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(hud ? t.accent + "33" : t.border)
+        .child(hud ? hudTitle(t, "Changes", TEXT.display) : div().font_semibold().child("Changes"))
+        .child(hud ? readout(t, count) : div().px(6).py(1).flex_none().rounded(4).border_1().border_color(t.border).text_size(TEXT.caption).text_color(t.muted).child(`${count} ${commits ? "commit" : "file"}${count === 1 ? "" : "s"}`))
         .child(div().flex_1())
         .when(!commits, (el) => el.child(num(t.ansi2, `+${add}`)).child(num(t.ansi1, `−${del}`))))
+      .child(h_flex().flex_none().px(12).py(8).gap(8).items_center().border_b(1).border_color(hud ? t.accent + "59" : t.border)
+        .child(hud
+          ? h_flex().gap(4).flex_none().children(VIEWS.map(([id, label]) => hudButton(t, `cv-${id}`, label, { on: (this.mode ?? "working") === id, h: HEIGHT.control })
+            .tooltip(tips[id]).on_click((_e, cx) => this.setView(id, cx))))
+          : h_flex().h(HEIGHT.control).p(2).gap(2).flex_none().rounded(7).bg(t.raised).children(VIEWS.map(([id, label]) =>
+            div().id(`cv-${id}`).h(HEIGHT.small).px(10).flex().items_center().rounded(5).text_size(TEXT.small).cursor_pointer().tooltip(tips[id])
+              .when((this.mode ?? "working") === id, (el) => el.bg(t.selected).font_medium().text_color(t.foreground))
+              .when((this.mode ?? "working") !== id, (el) => el.text_color(t.dim).hover((s) => s.text_color(t.foreground)))
+              .on_click((_e, cx) => this.setView(id, cx)).child(label)))))
       // overflow_y_scrollbar() wraps the list, so its flex sizing never reached the panel's layout.
-      .child(div().flex_1().min_h(44).max_h(items * 28 + 12).relative().border_b(1).border_color(hud ? t.accent + "33" : t.border)
+      .child(div().flex_1().min_h(items ? 44 : 0).max_h(items ? items * 28 + 12 : 0).relative().when(items > 0, (e) => e.border_b(1).border_color(hud ? t.accent + "33" : t.border))
         .child(v_flex().id("changes-list").absolute().inset_0().overflow_y_scroll().p(6)
-          .when(commits, (el) => el.children(this.commits.map((c) => h_flex().id(`commit-${c.sha}`).h(28).flex_none().px(8).gap(8).items_center().when(!hud, (e) => e.rounded(7)).cursor_pointer()
+          .when(commits, (el) => el.children(this.commits.map((c) => h_flex().id(`commit-${c.sha}`).h(HEIGHT.row).flex_none().px(8).gap(8).items_center().when(!hud, (e) => e.rounded(7)).cursor_pointer()
             .when(this.open === c.sha, (e) => e.bg(hot)).hover((s) => s.bg(warm)).on_click((_e, cx) => this.pick(c.sha, cx))
-            .child(div().w(58).flex_none().text_size(11).text_color(hud ? t.working : t.dim).font_family(settings().font_family ?? "JetBrains Mono").child(c.abbrev))
+            .child(div().w(58).flex_none().text_size(TEXT.meta).text_color(hud ? t.working : t.dim).font_family(settings().font_family ?? "JetBrains Mono").child(c.abbrev))
             .child(div().flex_1().min_w(0).truncate().child(c.subject))
-            .child(div().flex_none().text_size(11).text_color(t.dim).child(c.when)))))
+            .child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(c.when)))))
           .when(!commits, (el) => el.children(this.files.map((f) => {
             const parts = f.path.split("/"), name = parts.pop();
             const tone = f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "U" ? t.ansi1 : t.blocked;
-            return h_flex().id(`change-${f.path}`).h(28).flex_none().px(8).gap(8).items_center().when(!hud, (e) => e.rounded(7)).cursor_pointer().when(this.open === f.path, (e) => e.bg(hot)).hover((s) => s.bg(warm)).on_click((_e, cx) => this.pick(f.path, cx))
+            return h_flex().id(`change-${f.path}`).h(HEIGHT.row).flex_none().px(8).gap(8).items_center().when(!hud, (e) => e.rounded(7)).cursor_pointer().when(this.open === f.path, (e) => e.bg(hot)).hover((s) => s.bg(warm)).on_click((_e, cx) => this.pick(f.path, cx))
               .child(hud
-                ? div().size(14).flex_none().flex().items_center().justify_center().bg(tone).text_color(INK).font_family(mono()).text_size(10).font_weight(700).child(f.status)
-                : div().w(14).text_size(11).text_color(tone).child(f.status))
-              .child(h_flex().flex_1().min_w(0).child(div().text_color(t.dim).truncate().when(hud, (e) => e.font_family(mono()).text_size(11.5)).child(parts.length ? parts.join("/") + "/" : "")).child(div().max_w(260).min_w(0).truncate().when(hud, (e) => e.font_family(display()).text_size(14)).child(name)))
+                ? div().size(14).flex_none().flex().items_center().justify_center().bg(tone).text_color(INK).font_family(mono()).text_size(TEXT.caption).font_weight(700).child(f.status)
+                : div().w(14).text_size(TEXT.meta).text_color(tone).child(f.status))
+              .child(h_flex().flex_1().min_w(0).child(div().text_color(t.dim).truncate().when(hud, (e) => e.font_family(mono()).text_size(TEXT.small)).child(parts.length ? parts.join("/") + "/" : "")).child(div().max_w(260).min_w(0).truncate().when(hud, (e) => e.font_family(display()).text_size(TEXT.name)).child(name)))
               .when(f.add > 0, (e) => e.child(num(t.ansi2, `+${f.add}`))).when(f.del > 0, (e) => e.child(num(t.ansi1, `−${f.del}`)));
-          })))
-          .when(!items, (e) => e.child((hud && !this.error ? caps(this.empty(), 12.5) : div().child(this.empty())).p(8).text_color(t.dim))))
+          }))))
         .child(Scrollbar.vertical("changes-list").absolute().inset_0()))
-      .when(this.limited, el => el.child(div().px(12).py(4).text_size(11).text_color(t.dim).child(commits ? `Showing the latest ${MAX_COMMITS} commits` : `Showing the first ${MAX_FILES} changed files`)))
+      .when(this.limited, el => el.child(div().px(12).py(4).text_size(TEXT.meta).text_color(t.dim).child(commits ? `Showing the latest ${MAX_COMMITS} commits` : `Showing the first ${MAX_FILES} changed files`)))
       .when(Boolean(this.actions(t)), (el) => el.child(this.actions(t)))
-      .child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(11)
+      .child(div().flex_1().min_h(0).relative().font_family(settings().font_family ?? "JetBrains Mono").text_size(TEXT.meta)
         .child(div().id("changes-diff-x").size_full().overflow_x_scrollbar()
           .child(div().w_full().min_w(this.diffWidth).h_full().child(v_virtual_list("changes-diff", this.rows.length, 20, (i) => String(i),
             (range) => this.rows.slice(range.start, range.end).map((row) => this.diffRow(row, t))).size_full())))
         .child(Scrollbar.vertical("changes-diff").viewport_from_layout().absolute().inset_0())
+        .when(!items, (e) => e.child(this.notice(t)))
         .when(!this.open && items > 0, (e) => {
           const hint = commits ? "Select a commit to view its changes" : "Select a file to view its changes";
-          return e.child((hud ? caps(hint, 12.5) : div().child(hint)).absolute().top(6).px(12).text_color(t.dim));
+          return e.child((hud ? caps(hint, TEXT.body) : div().child(hint)).absolute().top(6).px(12).text_color(t.dim));
         }))
-      .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(11).text_color(t.ansi1).child(this.note)));
+      .when(Boolean(this.note), (e) => e.child(div().px(10).pb(8).text_size(TEXT.meta).text_color(t.ansi1).child(this.note)));
   }
 }

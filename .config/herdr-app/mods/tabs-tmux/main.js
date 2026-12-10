@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, run, openOverlay, theme, window, shared, layout, settings, fonts } from "herdr";
-import { INK, PLATE, isHud, spinner, display, frame, fill, caps, readout, button as hudButton } from "./hud.js";
+import { INK, PLATE, isHud, spinner, display, frame, fill, caps, readout, button as hudButton, TEXT, PERIOD, HEIGHT } from "./hud.js";
 
 // The Requests, Alfred and Agents chips at the right end draw Nerd Font glyphs (a console for requests, a tie for Alfred,
 // the butler, and a robot), as workspace-status-tmux does, since Herdr loads only its shipped icons through the dotfiles link.
@@ -14,7 +14,7 @@ function glyph(char) {
     nerd = PREFERRED.find((f) => have.includes(f)) ?? have.find((f) => !/Caskaydia|Mono|Propo/.test(f)) ?? "";
   }
   if (!nerd) return svg("icons/agent.svg").size(13).flex_none();
-  return div().w(15).flex_none().flex().items_center().justify_center().font_family(nerd).text_size(13).child(char);
+  return div().w(15).flex_none().flex().items_center().justify_center().font_family(nerd).text_size(TEXT.body).child(char);
 }
 // Agents in the gauge, most urgent first; more than MAX_TICKS show as a count only.
 const GAUGE = ["blocked", "working", "done", "idle"], MAX_TICKS = 24;
@@ -88,16 +88,16 @@ export default class Tabs extends View {
     };
     const n = s?.unread ?? 0;
     // On, the button is yellow: the count goes in its dark ink rather than a cyan frame.
-    if (hud) return hudButton(t, "panel-alfred", "Alfred", { on, icon: glyph(TIE).relative(), h: 24 })
-      .child(on ? div().relative().font_family(settings().font_family ?? "JetBrains Mono").font_weight(700).text_size(12.5).child(String(n))
-        : readout(t, n, { status, pulse: Boolean(s?.waiting), h: 16 }).relative())
+    if (hud) return hudButton(t, "panel-alfred", "Alfred", { on, icon: glyph(TIE).relative(), h: HEIGHT.control })
+      .child(on ? div().relative().font_family(settings().font_family ?? "JetBrains Mono").font_weight(700).text_size(TEXT.body).child(String(n))
+        : readout(t, n, { status, pulse: Boolean(s?.waiting), h: HEIGHT.badge }).relative())
       .tooltip(tip).on_mouse_down("left", stop).on_click(toggle);
-    return h_flex().id("panel-alfred").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-      .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+    return h_flex().id("panel-alfred").h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(6)
+      .text_size(TEXT.small).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .hover(st => st.bg(t.hover)).on_mouse_down("left", stop).tooltip(tip).on_click(toggle)
       .child(glyph(TIE)).child("Alfred")
-      .when(n > 0 || Boolean(status), el => el.child(div().px(5).h(16).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono")
-        .text_size(11).bg(status ?? t.accent).text_color(t.chrome.slice(0, 7)).child(String(n))));
+      .when(n > 0 || Boolean(status), el => el.child(div().px(6).h(HEIGHT.badge).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono")
+        .text_size(TEXT.meta).bg(status ?? t.accent).text_color(t.chrome.slice(0, 7)).child(String(n))));
   }
 
   // The Requests tab in the right column (mods/requests): how many requests from other machines wait for you, pulsing
@@ -112,16 +112,16 @@ export default class Tabs extends View {
       if (on) run("layout.hide", { id: "panel" });
       else { run("layout.select", { stack: "panel-body", child: "requests" }); run("layout.show", { id: "panel" }); }
     };
-    if (hud) return hudButton(t, "panel-requests", "Requests", { on, icon: glyph(CONSOLE).relative(), h: 24 })
-      .child(on ? div().relative().font_family(settings().font_family ?? "JetBrains Mono").font_weight(700).text_size(12.5).child(String(n))
-        : readout(t, n, { status, pulse: n > 0, h: 16 }).relative())
+    if (hud) return hudButton(t, "panel-requests", "Requests", { on, icon: glyph(CONSOLE).relative(), h: HEIGHT.control })
+      .child(on ? div().relative().font_family(settings().font_family ?? "JetBrains Mono").font_weight(700).text_size(TEXT.body).child(String(n))
+        : readout(t, n, { status, pulse: n > 0, h: HEIGHT.badge }).relative())
       .tooltip(tip).on_mouse_down("left", stop).on_click(toggle);
-    return h_flex().id("panel-requests").h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-      .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+    return h_flex().id("panel-requests").h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(6)
+      .text_size(TEXT.small).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .hover(st => st.bg(t.hover)).on_mouse_down("left", stop).tooltip(tip).on_click(toggle)
       .child(glyph(CONSOLE)).child("Requests")
-      .when(n > 0 || Boolean(status), el => el.child(div().px(5).h(16).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono")
-        .text_size(11).bg(status ?? t.accent).text_color(t.chrome.slice(0, 7)).child(String(n))));
+      .when(n > 0 || Boolean(status), el => el.child(div().px(6).h(HEIGHT.badge).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono")
+        .text_size(TEXT.meta).bg(status ?? t.accent).text_color(t.chrome.slice(0, 7)).child(String(n))));
   }
 
   // Every agent Herdr knows of, with a gauge of one slanted tick per agent in its state's colour in the HUD.
@@ -129,9 +129,9 @@ export default class Tabs extends View {
     const list = agents();
     const needs = list.filter(a => a.status === "blocked").length;
     const tip = `${list.length} agent${list.length === 1 ? "" : "s"}${needs ? `, ${needs} need${needs === 1 ? "s" : ""} you` : ""}`;
-    if (!hud) return h_flex().id("agents-chip").h(26).px(8).gap(5).flex_none().items_center().rounded(6).text_size(12).text_color(needs ? t.blocked : t.muted).tooltip(tip)
+    if (!hud) return h_flex().id("agents-chip").h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(6).text_size(TEXT.small).text_color(needs ? t.blocked : t.muted).tooltip(tip)
       .child(glyph(ROBOT)).child("Agents")
-      .child(div().px(5).h(16).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono").text_size(11)
+      .child(div().px(6).h(HEIGHT.badge).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono").text_size(TEXT.meta)
         .bg(needs ? t.blocked : t.raised).text_color(needs ? t.chrome.slice(0, 7) : t.foreground).child(String(list.length)));
     const rank = (a) => { const i = GAUGE.indexOf(a.status); return i < 0 ? GAUGE.length - 1 : i; };
     const ticks = [...list].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TICKS);
@@ -139,11 +139,11 @@ export default class Tabs extends View {
     const tone = { blocked: t.blocked, working: t.working, done: t.done, idle: t.idle + "99" };
     const groups = GAUGE.map((s) => ticks.map((a, i) => [rank(a), i]).filter(([r]) => GAUGE[r] === s)
       .map(([, i]) => { const x = i * (W + GAP); return [[x + SLANT, 0], [x + SLANT + W, 0], [x + W, H], [x, H]]; }));
-    return h_flex().id("agents-chip").h(24).px(6).gap(7).flex_none().items_center().tooltip(tip)
-      .child(h_flex().items_center().gap(6).text_color(needs ? t.blocked : t.accent).child(glyph(ROBOT)).child(caps("Agents", 14)))
-      .child(readout(t, list.length, { status: needs ? t.blocked : null, pulse: needs > 0, h: 16 }))
+    return h_flex().id("agents-chip").h(HEIGHT.control).px(6).gap(8).flex_none().items_center().tooltip(tip)
+      .child(h_flex().items_center().gap(6).text_color(needs ? t.blocked : t.accent).child(glyph(ROBOT)).child(caps("Agents", TEXT.name)))
+      .child(readout(t, list.length, { status: needs ? t.blocked : null, pulse: needs > 0, h: HEIGHT.badge }))
       .when(ticks.length > 0, el => el.child(div().relative().w(ticks.length * (W + GAP) + SLANT).h(H).flex_none()
-        .children(GAUGE.map((s, i) => groups[i].length ? fill(groups[i], tone[s]).when(s === "blocked", (g) => g.loop("opacity", { from: 0.45, to: 1, period: 1400 })) : null).filter(Boolean))));
+        .children(GAUGE.map((s, i) => groups[i].length ? fill(groups[i], tone[s]).when(s === "blocked", (g) => g.loop("opacity", { from: 0.45, to: 1, period: PERIOD.pulse })) : null).filter(Boolean))));
   }
 
   render() {
@@ -167,12 +167,12 @@ export default class Tabs extends View {
       const program = lead?.program;
       const name = label(c, lead);
       const ink = hud && c.active ? INK : null;
-      return h_flex().id(`tab-${c.id}`).px(10).gap(7).items_center().flex_none().text_size(12.8)
+      return h_flex().id(`tab-${c.id}`).px(10).gap(8).items_center().flex_none().text_size(TEXT.body)
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
-        .when(!hud, el => el.h(29).rounded(7).border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
+        .when(!hud, el => el.h(HEIGHT.row).rounded(7).border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
           .hover(s => s.bg(t.hover)))
-        .when(hud, el => el.relative().h(26).children(frame(6, c.active ? { bg: t.blocked } : { bg: t.accent + "0d", line: t.accent + "59" }))
+        .when(hud, el => el.relative().h(HEIGHT.row).children(frame(6, c.active ? { bg: t.blocked } : { bg: t.accent + "0d", line: t.accent + "59" }))
           .text_color(ink ?? t.accent).hover(s => (c.active ? s.opacity(0.9) : s.text_color(t.foreground))))
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
@@ -182,9 +182,9 @@ export default class Tabs extends View {
         })
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: hud ? "menu-tmux" : "menu", kind: "popup", width: 200, ...(hud ? { frame: "none" } : {}), props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(ink ?? (hud ? t.accent : t.muted)) : image(program.icon).size(14)))
-        .child(div().max_w(170).truncate().when(hud, el => el.relative().font_family(display()).font_weight(c.active ? 700 : 600).text_size(14))
+        .child(div().max_w(170).truncate().when(hud, el => el.relative().font_family(display()).font_weight(c.active ? 700 : 600).text_size(TEXT.name))
           .child(c.zoomed ? `${name} Z` : name))
-        .when(c.status === "working", el => el.child(hud ? spinner(ink ?? t.working, 12, 900) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(ink ?? t.working).spin(900)))
+        .when(c.status === "working", el => el.child(hud ? spinner(ink ?? t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(ink ?? t.working).spin(PERIOD.quick)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(hud ? 0 : 3).bg(ink ?? t[c.status])))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(ink ?? t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
@@ -204,9 +204,9 @@ export default class Tabs extends View {
         if (on) run("layout.hide", { id: "panel" });
         else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
       };
-      if (hud) return hudButton(t, `panel-${id}`, label, { on, icon: svg(icon).size(13).relative(), h: 24 }).on_mouse_down("left", stop).on_click(toggle);
-      return h_flex().id(`panel-${id}`).h(26).px(8).gap(5).flex_none().items_center().rounded(6)
-        .text_size(12).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
+      if (hud) return hudButton(t, `panel-${id}`, label, { on, icon: svg(icon).size(13).relative(), h: HEIGHT.control }).on_mouse_down("left", stop).on_click(toggle);
+      return h_flex().id(`panel-${id}`).h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(6)
+        .text_size(TEXT.small).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click(toggle).child(svg(icon).size(14)).child(label);
     };

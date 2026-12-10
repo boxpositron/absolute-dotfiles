@@ -9,7 +9,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, exec, home, readTextFile, writeTextFile, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { SpaceData, MARK, spaceColors } from "./spaces.js";
-import { INK, isHud, spinner, mono, display, fill, caps, readout, modalFrame, title as hudTitle } from "./hud.js";
+import { INK, isHud, spinner, mono, display, fill, caps, readout, modalFrame, title as hudTitle, TEXT, MOTION, PERIOD, HEIGHT } from "./hud.js";
 import { sigil, NAMES } from "./sigils.js";
 
 // Remote tmux (.tmux-server.conf) has a Cyberpunk yellow bar. Agents on another
@@ -34,7 +34,7 @@ const MACHINE_GRIP = "#ffff00";
 // On the rail the list keeps a lane of its own at its right edge for its scrollbar, so the bar never covers a card.
 const RAIL_LANE = 8;
 // How fast a rail dot pulses (ms), by its agent's state; the others hold still.
-const RAIL_PULSE = { working: 1100, background: 2400, input: 1600, error: 1600 };
+const RAIL_PULSE = { working: PERIOD.quick, background: PERIOD.slow, input: PERIOD.pulse, error: PERIOD.pulse };
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -106,10 +106,10 @@ function icon(p, size, color) {
 // rows carry its name in front of the pane and the session (`server/%3`).
 const SEP = "|^|";
 // Tree rows have fixed heights, so where each sits is known before it is drawn.
-const ROW_H = 28;
-const HEAD_H = 30;
+const ROW_H = HEIGHT.row;
+const HEAD_H = HEIGHT.head;
 /** @type {import("gpui-shell").TransitionPolicy} */
-const MOTION = { duration: 160, easing: "ease-out" };
+const SLIDE = { duration: MOTION.state, easing: "ease-out" };
 const PANE_RANK = { error: 6, input: 5, done: 4, partial: 4, working: 3, background: 2, idle: 1 };
 // Window names tmux picks by itself say nothing about the work.
 const GENERIC = new Set(["bun", "node", "omo", "zsh", "bash", "fish", "sh", "mosh-client", "ssh"]);
@@ -284,8 +284,8 @@ export default class Agents extends View {
 
   // netrunner's HUD: a solid tone block with dark ink and a slanted end.
   chip(color, text, pulse = false) {
-    return div().flex().flex_none().h(18).when(pulse, (el) => el.loop("opacity", { from: 0.55, to: 1, period: 1600 }))
-      .child(div().flex().items_center().h_full().px(6).bg(color).text_color(INK).child(caps(text, 12, 700)))
+    return div().flex().flex_none().h(HEIGHT.chip).when(pulse, (el) => el.loop("opacity", { from: 0.55, to: 1, period: PERIOD.pulse }))
+      .child(div().flex().items_center().h_full().px(6).bg(color).text_color(INK).child(caps(text, TEXT.small, 700)))
       .child(div().relative().w(7).h_full().child(fill([[["0%", "0%"], ["100%", "0%"], ["0%", "100%"]]], color)));
   }
 
@@ -293,17 +293,17 @@ export default class Agents extends View {
     const on = sortOf().id;
     return v_flex()
       .w_full()
-      .p(5)
+      .p(6)
       .when(!this.hud, (el) => el.bg(t.popover))
       .when(this.hud, (el) => el.relative().size_full().p(8).children(modalFrame(t, 10)))
-      .text_size(12.8)
-      .child(this.hud ? caps("Sort agents", 12, 600).px(8).pt(4).pb(6).text_color(t.dim)
-        : div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
+      .text_size(TEXT.body)
+      .child(this.hud ? caps("Sort agents", TEXT.small, 600).px(8).pt(4).pb(6).text_color(t.dim)
+        : div().px(8).pt(4).pb(6).text_size(TEXT.meta).text_color(t.dim).child("Sort agents"))
       .children(SORTS.map((s) => h_flex()
         .id(`sort-${s.id}`)
-        .h(31)
+        .h(HEIGHT.row)
         .px(8)
-        .gap(9)
+        .gap(10)
         .rounded(this.sq(7))
         .items_center()
         .text_color(t.foreground)
@@ -313,7 +313,7 @@ export default class Agents extends View {
           closeOverlay(props().overlay);
         })
         .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().child(this.hud ? caps(s.label, 13, 600) : s.label))
+        .child(div().flex_1().child(this.hud ? caps(s.label, TEXT.body, 600) : s.label))
         .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
   }
 
@@ -420,7 +420,7 @@ export default class Agents extends View {
   grip(t, on, top = 5, color = GRIP) {
     const dot = () => div().size(3).rounded(this.sq(2)).bg(color);
     const pair = () => h_flex().gap(2).child(dot()).child(dot());
-    return v_flex().absolute().left(4).top(top).p(3).gap(2).rounded(this.sq(4)).opacity(on ? 1 : 0.7)
+    return v_flex().absolute().left(4).top(top).p(4).gap(2).rounded(this.sq(4)).opacity(on ? 1 : 0.7)
       .when(on, (el) => el.bg(color + "26")).child(pair()).child(pair()).child(pair());
   }
 
@@ -472,22 +472,22 @@ export default class Agents extends View {
 
   // A pane's own state; compact: a ! where there is no room for "Needs you".
   paneStatus(t, state, compact = false) {
-    if (state === "working") return this.hud ? spinner(t.working, 12, 900).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
-    if (state === "background") return this.hud ? spinner(t.ansi5, 12, 2400).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.ansi5).spin(2400);
+    if (state === "working") return this.hud ? spinner(t.working, 12, PERIOD.quick).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.quick);
+    if (state === "background") return this.hud ? spinner(t.ansi5, 12, PERIOD.slow).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.ansi5).spin(PERIOD.slow);
     if (state === "input" || state === "error") {
       // Needs you in the accent pink: yellow already marks the remote server.
       const color = state === "error" ? t.ansi1 : t.accent;
-      if (compact) return div().size(14).flex_none().rounded(this.sq(4)).bg(color + "26").text_size(10.5).font_bold().text_color(color).flex().items_center().justify_center().child("!");
+      if (compact) return div().size(14).flex_none().rounded(this.sq(4)).bg(color + "26").text_size(TEXT.meta).font_bold().text_color(color).flex().items_center().justify_center().child("!");
       if (this.hud) return this.chip(color, state === "error" ? "Failed" : "Needs you", true);
-      return div().flex_none().px(6).h(18).rounded(5).bg(color + "26").text_size(10.5).font_semibold().text_color(color)
-        .flex().items_center().loop("opacity", { from: 0.55, to: 1, period: 1600 })
+      return div().flex_none().px(6).h(HEIGHT.chip).rounded(5).bg(color + "26").text_size(TEXT.meta).font_semibold().text_color(color)
+        .flex().items_center().loop("opacity", { from: 0.55, to: 1, period: PERIOD.pulse })
         .child(state === "error" ? "Failed" : "Needs you");
     }
-    if (state === "done") return div().size(7).mx(3).flex_none().rounded(this.sq(4)).bg(t.done);
+    if (state === "done") return div().size(7).mx(4).flex_none().rounded(this.sq(4)).bg(t.done);
     // A step done with tasks still open (omo-status's partial): a ring around a dot.
-    if (state === "partial") return div().size(8).mx(2.5).flex_none().rounded(this.sq(4)).border(1.5).border_color(t.done).flex().items_center().justify_center()
+    if (state === "partial") return div().size(8).mx(2).flex_none().rounded(this.sq(4)).border(1.5).border_color(t.done).flex().items_center().justify_center()
       .child(div().size(3).rounded(this.sq(2)).bg(t.done));
-    return div().size(7).mx(3).flex_none().rounded(this.sq(4)).border(1.5).border_color(t.idle ?? t.dim);
+    return div().size(7).mx(4).flex_none().rounded(this.sq(4)).border(1.5).border_color(t.idle ?? t.dim);
   }
 
   // A tree's top level under a machine: its omo sessions no space shows, or the agents outside tmux. Folded, it shows
@@ -502,15 +502,15 @@ export default class Agents extends View {
       .flex_none()
       .gap(6)
       .items_center()
-      .text_size(11)
+      .text_size(TEXT.meta)
       .font_medium()
       .cursor_pointer()
       .hover((s) => s.text_color(t.foreground))
       .on_click((_e, cx) => this.fold(key, cx))
       .child(svg(`mods/workspace-chrome/${glyph}.svg`).size(12).flex_none().text_color(color ?? t.dim))
-      .child(this.hud ? caps(label, 12.5, 600).truncate().text_color(color ?? t.dim) : div().truncate().text_color(color ?? t.dim).child(label))
-      .child(this.hud ? readout(t, count, { status: needs > 0 ? t.blocked : null, h: 16 }) : div().text_color(t.dim).child(String(count)))
-      .when(needs > 0, (el) => el.child(this.hud ? caps(`${needs} need${needs === 1 ? "s" : ""} you`, 12, 600).text_color(t.accent)
+      .child(this.hud ? caps(label, TEXT.body, 600).truncate().text_color(color ?? t.dim) : div().truncate().text_color(color ?? t.dim).child(label))
+      .child(this.hud ? readout(t, count, { status: needs > 0 ? t.blocked : null, h: HEIGHT.badge }) : div().text_color(t.dim).child(String(count)))
+      .when(needs > 0, (el) => el.child(this.hud ? caps(`${needs} need${needs === 1 ? "s" : ""} you`, TEXT.small, 600).text_color(t.accent)
         : div().text_color(t.accent).child(`\u00b7 ${needs} need${needs === 1 ? "s" : ""} you`)))
       .child(this.hud ? div().flex_1().h(1).bg(t.accent + "33") : div().flex_1())
       .when(!open, (el) => el
@@ -540,8 +540,8 @@ export default class Agents extends View {
       .on_click((_e, cx) => this.fold(s.key, cx))
       .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none().text_color(t.dim))
       .child(div().min_w(0).truncate().font_medium().text_color(top === "input" ? t.accent : top === "error" ? t.ansi1 : t.foreground)
-        .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(14)).child(s.name))
-      .child(this.hud ? readout(t, s.panes.length, { h: 16 }) : div().text_size(11).text_color(t.dim).child(String(s.panes.length)))
+        .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.name)).child(s.name))
+      .child(this.hud ? readout(t, s.panes.length, { h: HEIGHT.badge }) : div().text_size(TEXT.meta).text_color(t.dim).child(String(s.panes.length)))
       .child(div().flex_1())
       .when(!open && top !== "idle", (el) => el.child(this.paneStatus(t, top, true)));
   }
@@ -594,7 +594,7 @@ export default class Agents extends View {
       .h(ROW_H)
       .flex_none()
       .items_center()
-      .text_size(12.5)
+      .text_size(TEXT.body)
       .when(remote && !tint, (el) => el.bg(REMOTE_ROW))
       .when(Boolean(wash), (el) => el.bg(wash + (on ? "40" : "24")))
       .when(on && !wash, (el) => el.bg(remote ? REMOTE_SELECTED : t.selected))
@@ -605,12 +605,12 @@ export default class Agents extends View {
       // A short bar at the row's edge: this is waiting on you (pink) or failed (red).
       .when(x.state === "input" || x.state === "error", (el) => el.child(div().absolute().left(3).top(6).w(2).h(16).rounded(this.sq(1)).bg(x.state === "error" ? t.ansi1 : t.accent)))
       .child(this.connector(t, last))
-      .child(h_flex().flex_1().min_w(0).gap(5).items_center()
+      .child(h_flex().flex_1().min_w(0).gap(6).items_center()
         .child(div().min_w(0).flex_none().max_w(msg ? 130 : 220).truncate().text_color(quiet && !on ? t.muted : t.foreground)
-          .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(14)).child(x.label))
+          .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.name)).child(x.label))
         .when(Boolean(msg), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${msg}`))))
-      .when(Boolean(wake) && !goalWait, (el) => el.child(div().flex_none().ml(6).text_size(11).text_color(t.ansi5).when(this.hud, (e) => e.font_family(mono())).child(countdown(x.resumeAt - now))))
-      .when(!(wake && !goalWait) && Boolean(x.since), (el) => el.child(div().flex_none().ml(6).text_size(11).text_color(t.dim).when(this.hud, (e) => e.font_family(mono())).child(duration(now - x.since))))
+      .when(Boolean(wake) && !goalWait, (el) => el.child(div().flex_none().ml(6).text_size(TEXT.meta).text_color(t.ansi5).when(this.hud, (e) => e.font_family(mono())).child(countdown(x.resumeAt - now))))
+      .when(!(wake && !goalWait) && Boolean(x.since), (el) => el.child(div().flex_none().ml(6).text_size(TEXT.meta).text_color(t.dim).when(this.hud, (e) => e.font_family(mono())).child(duration(now - x.since))))
       .when(Boolean(x.state), (el) => el.child(div().ml(8).flex_none().child(this.paneStatus(t, x.state))));
   }
 
@@ -622,7 +622,7 @@ export default class Agents extends View {
 
   // A pane's tree line: an elbow to the pane, and the line on down to the next one unless it's the last.
   connector(t, last) {
-    return div().relative().h_full().w(9).mr(7).flex_none()
+    return div().relative().h_full().w(9).mr(8).flex_none()
       .child(div().absolute().left(0).top(-4).w(9).h(18).border_l(1.5).border_b(1.5).rounded_bl(6).border_color(t.input))
       .when(!last, (el) => el.child(div().absolute().left(0).top(8).h(20).border_l(1.5).border_color(t.input)));
   }
@@ -643,7 +643,7 @@ export default class Agents extends View {
     const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
     const repo = tree || same(g.name) ? "" : g.name;
     const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
-    return h_flex().flex_auto().min_w(where ? SIDE_MIN : 0).gap(5).justify_end().items_center().text_size(11).text_color(t.dim)
+    return h_flex().flex_auto().min_w(where ? SIDE_MIN : 0).gap(6).justify_end().items_center().text_size(TEXT.meta).text_color(t.dim)
       .when(this.hud, (el) => el.font_family(mono()))
       .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
       .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
@@ -677,7 +677,7 @@ export default class Agents extends View {
       .flex_none()
       .gap(6)
       .items_center()
-      .text_size(11)
+      .text_size(TEXT.meta)
       .font_medium()
       .cursor_pointer()
       .hover((s) => s.text_color(t.foreground))
@@ -694,10 +694,10 @@ export default class Agents extends View {
       .child(this.grip(t, ghost || this.hoverRow === key, 10, MACHINE_GRIP))
       .child(svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(12).flex_none().text_color(color ?? t.dim))
       .child(!this.hud ? div().truncate().text_color(color ?? t.dim).child(m || (window()?.platform === "macos" ? "This Mac" : "This computer"))
-        : m ? div().truncate().font_family(display()).font_weight(700).text_size(13.5).text_color(color).child(m)
-          : caps(window()?.platform === "macos" ? "This Mac" : "This computer", 13.5, 700).truncate().text_color(t.accent))
-      .child(this.hud ? readout(t, count, { status: needs > 0 ? t.blocked : null, h: 16 }) : div().text_color(t.dim).child(String(count)))
-      .when(needs > 0, (el) => el.child(this.hud ? caps(`${needs} need${needs === 1 ? "s" : ""} you`, 12, 600).text_color(t.accent)
+        : m ? div().truncate().font_family(display()).font_weight(600).text_size(TEXT.name).text_color(color).child(m)
+          : caps(window()?.platform === "macos" ? "This Mac" : "This computer", TEXT.name, 700).truncate().text_color(t.accent))
+      .child(this.hud ? readout(t, count, { status: needs > 0 ? t.blocked : null, h: HEIGHT.badge }) : div().text_color(t.dim).child(String(count)))
+      .when(needs > 0, (el) => el.child(this.hud ? caps(`${needs} need${needs === 1 ? "s" : ""} you`, TEXT.small, 600).text_color(t.accent)
         : div().text_color(t.accent).child(`\u00b7 ${needs} need${needs === 1 ? "s" : ""} you`)))
       .child(this.hud ? div().flex_1().h(1).bg(t.accent + "33") : div().flex_1())
       .when(info?.keeps_running_after_logout === false, (el) => el.child(div().id(`machine-logout-${m}`).flex_none().text_color(t.blocked)
@@ -723,11 +723,11 @@ export default class Agents extends View {
 
   // Under a machine that needs a login: the command to run, and Copy.
   loginRow(t, m, login) {
-    return v_flex().id(`machine-login-${m}`).pl(28).pr(16).h(48).flex_none().justify_center().gap(3)
-      .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
-      .child(h_flex().gap(5).items_center()
-        .child(div().flex_1().min_w(0).truncate().tooltip(login).text_size(11).text_color(t.muted).child(login))
-        .child(div().id(`machine-login-copy-${m}`).flex_none().px(5).py(2).rounded(this.sq(4)).text_size(11).text_color(t.foreground)
+    return v_flex().id(`machine-login-${m}`).pl(28).pr(16).h(HEIGHT.double).flex_none().justify_center().gap(4)
+      .child(div().text_size(TEXT.meta).text_color(t.blocked).child("needs a login: run"))
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().tooltip(login).text_size(TEXT.meta).text_color(t.muted).child(login))
+        .child(div().id(`machine-login-copy-${m}`).flex_none().px(6).py(2).rounded(this.sq(4)).text_size(TEXT.meta).text_color(t.foreground)
           .bg(t.raised).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
           .child(this.copiedLogin === login ? "Copied" : "Copy")));
@@ -735,7 +735,7 @@ export default class Agents extends View {
 
   // Under a machine with no spaces: "Loading\u2026" while Herdr reads them, else a + to make its first.
   noteRow(t, m, loading) {
-    return h_flex().id(`machine-note-${m || "local"}`).pl(28).h(ROW_H).flex_none().gap(7).items_center().text_size(12).text_color(t.dim)
+    return h_flex().id(`machine-note-${m || "local"}`).pl(28).h(ROW_H).flex_none().gap(8).items_center().text_size(TEXT.small).text_color(t.dim)
       .when(!loading, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground))
         .on_click(() => run("space.new", { machine: m }))
         .child(svg("mods/workspace-chrome/plus.svg").size(12)))
@@ -789,14 +789,14 @@ export default class Agents extends View {
       .child(tree
         ? svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)
         : this.hud ? sigil(t, this.sigilOf(w), color, 18, { on: w.active, state: top })
-        : h_flex().size(16).flex_none().rounded(4).bg(color).items_center().justify_center().text_size(9.5).font_bold()
+        : h_flex().size(16).flex_none().rounded(4).bg(color).items_center().justify_center().text_size(TEXT.caption).font_bold()
           .text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?"))
       .child(h_flex().flex_initial().min_w(SIDE_MIN).gap(6).items_center()
         .child(div().min_w(0).truncate().font_medium()
-          .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(15))
+          .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.title))
           .text_color(top === "input" ? t.accent : top === "error" ? t.ansi1 : t.foreground).child(w.name))
-        .when(r.tabs.length > 1, (el) => el.child(this.hud ? readout(t, r.tabs.length, { h: 16 })
-          : div().flex_none().text_size(11).text_color(t.dim).child(String(r.tabs.length)))))
+        .when(r.tabs.length > 1, (el) => el.child(this.hud ? readout(t, r.tabs.length, { h: HEIGHT.badge })
+          : div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(String(r.tabs.length)))))
       .child(g ? this.gitTail(t, g, tree, w.name) : div().flex_1())
       .when(!open && Boolean(top) && top !== "idle", (el) => el.child(this.paneStatus(t, top, true)));
   }
@@ -821,7 +821,7 @@ export default class Agents extends View {
     return v_flex()
       .id(`rs-${w.id}`)
       .flex_none()
-      .mx(7)
+      .mx(8)
       .my(4)
       .py(6)
       .gap(2)
@@ -838,16 +838,16 @@ export default class Agents extends View {
         .border_1().border_color(on ? t.accent : "#00000000")
         .when(on, (el) => el.bg(remote ? REMOTE_SELECTED : t.selected))
         .child(this.hud ? sigil(t, this.sigilOf(w), color, 20, { on, state: top })
-          : h_flex().size(18).rounded(5).bg(color).items_center().justify_center().text_size(10.5).font_bold()
+          : h_flex().size(18).rounded(5).bg(color).items_center().justify_center().text_size(TEXT.meta).font_bold()
             .text_color("#ffffff").opacity(on || lit ? 1 : 0.7).child([...w.name][0]?.toUpperCase() ?? "?"))
         // The tab count: in the HUD a cyan count in the sigil's cut top-right corner, clear of the glyph.
         .when(r.tabs.length > 1, (el) => el.child(this.hud
           ? div().absolute().top(-3).right(-3).h(12).min_w(12).px(2).bg(t.working).flex().items_center().justify_center()
-            .font_family(mono()).font_weight(700).text_size(8.5).text_color(INK).child(String(r.tabs.length))
+            .font_family(mono()).font_weight(700).text_size(TEXT.micro).text_color(INK).child(String(r.tabs.length))
           : div().absolute().bottom(-3).left(-3).h(12).min_w(12).px(2).rounded(6)
-            .bg(t.chrome).border_1().border_color(t.border).flex().items_center().justify_center().text_size(8.5)
+            .bg(t.chrome).border_1().border_color(t.border).flex().items_center().justify_center().text_size(TEXT.micro)
             .text_color(t.muted).child(String(r.tabs.length)))))
-      .child(div().max_w(60).truncate().text_size(9.5).text_color(on ? t.foreground : remote ? REMOTE : t.muted).child(w.name))
+      .child(div().max_w(60).truncate().text_size(TEXT.caption).text_color(on ? t.foreground : remote ? REMOTE : t.muted).child(w.name))
       .when(r.agents.length > 0, (el) => el.child(this.agentDots(t, r.agents)));
   }
 
@@ -861,7 +861,7 @@ export default class Agents extends View {
       return div().size(5).rounded(this.sq(3)).bg(color)
         .when(Boolean(RAIL_PULSE[s]), (el) => el.loop("opacity", { from: 0.3, to: 1, period: RAIL_PULSE[s] }));
     };
-    return h_flex().flex_wrap().justify_center().gap(3).max_w(46).mt(1).children(states.map(dot));
+    return h_flex().flex_wrap().justify_center().gap(4).max_w(46).mt(1).children(states.map(dot));
   }
 
   // Which tmux window each Herdr terminal running a tmux client shows, as shared "tmux.tabs" ({<terminal>: {session,
@@ -928,11 +928,11 @@ export default class Agents extends View {
       .id(`sub-${k.address}`)
       .pl(39)
       .pr(8)
-      .h(26)
+      .h(HEIGHT.row)
       .flex_none()
       .gap(0)
       .items_center()
-      .text_size(12.5)
+      .text_size(TEXT.body)
       .when(remote, (el) => el.bg(REMOTE_ROW))
       .when(on, (el) => el.bg(remote ? REMOTE_SELECTED : t.raised))
       .hover((s) => s.bg(remote ? REMOTE_HOVER : t.hover))
@@ -942,20 +942,20 @@ export default class Agents extends View {
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(pic), el => el.child(div().mr(8).child(pic)))
       .child(div().flex_1().truncate().text_color(on ? t.foreground : t.muted)
-        .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(14)).child(k.name || k.template || k.program?.name || k.address))
+        .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.name)).child(k.name || k.template || k.program?.name || k.address))
       .child(this.status(t, { status: st }, compact));
   }
 
   // compact: a ! for blocked where a header already says "Needs you".
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
-    if (a.status === "working") return this.hud ? spinner(t.working, 12, 900).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
-    if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(this.sq(4)).bg(t.blocked + "26").text_size(10.5).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
+    if (a.status === "working") return this.hud ? spinner(t.working, 12, PERIOD.quick).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.quick);
+    if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(this.sq(4)).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked" && this.hud) return this.chip(t.blocked, "Needs you");
-    if (a.status === "blocked") return div().flex_none().px(6).h(18).rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
+    if (a.status === "blocked") return div().flex_none().px(6).h(HEIGHT.chip).rounded(5).bg(t.blocked + "26").text_size(TEXT.meta).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
     // Idle: a ring; done: a dot.
-    if (a.status === "idle") return div().size(7).mx(3).flex_none().rounded(this.sq(4)).border(1.5).border_color(t.idle ?? t.dim);
-    return div().size(7).mx(3).flex_none().rounded(this.sq(4)).bg(a.status === "done" ? color : t.dim + "00");
+    if (a.status === "idle") return div().size(7).mx(4).flex_none().rounded(this.sq(4)).border(1.5).border_color(t.idle ?? t.dim);
+    return div().size(7).mx(4).flex_none().rounded(this.sq(4)).bg(a.status === "done" ? color : t.dim + "00");
   }
 
   render(cx) {
@@ -1012,13 +1012,13 @@ export default class Agents extends View {
       const open = !this.folded.has(a.address);
       return div()
         .id(`fold-${a.address}`)
-        .h(18)
-        .px(3)
-        .gap(3)
+        .h(HEIGHT.chip)
+        .px(4)
+        .gap(4)
         .flex()
         .items_center()
         .rounded(this.sq(4))
-        .text_size(11)
+        .text_size(TEXT.meta)
         .text_color(open ? t.dim : (t[top] ?? t.dim))
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -1058,7 +1058,7 @@ export default class Agents extends View {
       if (collapsed) {
         return h_flex()
           .id(`ag-${a.address}`)
-          .h(26)
+          .h(HEIGHT.row)
           .px(8)
           .flex_none()
           .items_center()
@@ -1096,10 +1096,10 @@ export default class Agents extends View {
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
-        .h(30)
+        .h(HEIGHT.head)
         .flex_none()
         .items_center()
-        .gap(9)
+        .gap(10)
         .when(Boolean(machine), (el) => el.bg(REMOTE_ROW))
         .when(a.focused, (el) => el.bg(machine ? REMOTE_SELECTED : t.selected))
         .cursor_pointer()
@@ -1116,14 +1116,14 @@ export default class Agents extends View {
             this.folded.has(a.address) ? this.folded.delete(a.address) : this.folded.add(a.address);
             cx.notify();
           })).child(pic)))
-        .child(h_flex().flex_1().min_w(0).gap(5).items_center()
+        .child(h_flex().flex_1().min_w(0).gap(6).items_center()
           .child(div().min_w(0).max_w(full && more ? 120 : 200).truncate().text_color(idle ? t.muted : t.foreground)
-            .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(14)).child(name))
+            .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.name)).child(name))
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
-        .when(Boolean(machine), el => el.child(div().text_size(10).text_color(REMOTE + "a0").child(machine)))
+        .when(Boolean(machine), el => el.child(div().text_size(TEXT.caption).text_color(REMOTE + "a0").child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(this.hovered === a.address, el => el.child(pin))
-        .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
+        .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(TEXT.meta).text_color(t.dim).child(duration(now - when))))
         .child(this.status(t, a, byPriority && !isPinned));
     };
 
@@ -1145,11 +1145,11 @@ export default class Agents extends View {
         .id(g.id)
         .px(8)
         .pt(8)
-        .h(30)
+        .h(HEIGHT.head)
         .flex_none()
         .gap(6)
         .items_center()
-        .text_size(11)
+        .text_size(TEXT.meta)
         .font_medium()
         .cursor_pointer()
         .hover((s) => s.text_color(t.foreground))
@@ -1157,8 +1157,8 @@ export default class Agents extends View {
           open ? this.folded.add(g.id) : this.folded.delete(g.id);
           cx.notify();
         })
-        .child(this.hud ? caps(g.label, 12.5, 600).truncate().text_color(t[g.status] ?? t.dim) : div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
-        .when(byPriority || !open, (el) => el.child(this.hud ? readout(t, g.members.length, { h: 16 }) : div().text_color(t.dim).child(String(g.members.length))))
+        .child(this.hud ? caps(g.label, TEXT.body, 600).truncate().text_color(t[g.status] ?? t.dim) : div().truncate().text_color(t[g.status] ?? t.dim).child(g.label))
+        .when(byPriority || !open, (el) => el.child(this.hud ? readout(t, g.members.length, { h: HEIGHT.badge }) : div().text_color(t.dim).child(String(g.members.length))))
         .child(div().flex_1())
         .when(!open, (el) => el
           .when(!byPriority && top && top !== "idle", (el) => el.child(this.status(t, { status: top }, true)))
@@ -1305,7 +1305,7 @@ export default class Agents extends View {
     const tmuxRows = treeItems.map((x) => {
       const f = motion?.fly[x.key];
       return div().id(`mv-${x.key}-${motion?.gen[x.key] ?? 0}`).flex_none().relative().bg(t.chrome)
-        .top(f?.top ?? 0).opacity(f?.fade ? 0 : 1).transition("top", MOTION).transition("opacity", MOTION)
+        .top(f?.top ?? 0).opacity(f?.fade ? 0 : 1).transition("top", SLIDE).transition("opacity", SLIDE)
         .child(x.draw());
     });
     // The lifted copy: a full-width layer at the pointer's height, holding a raised card of the rows.
@@ -1334,21 +1334,21 @@ export default class Agents extends View {
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
-      .text_size(13)
+      .text_size(TEXT.body)
       // On the rail the list is named too; the sidebar's toggle is at its top (workspace-chrome-tmux).
-      .when(collapsed, (el) => el.child(h_flex().h(31).flex_none().justify_center().items_center().text_size(9).font_semibold()
-        .text_color(t.dim).child(this.hud ? caps("Spaces", 10.5, 700) : "SPACES")))
+      .when(collapsed, (el) => el.child(h_flex().h(HEIGHT.head).flex_none().justify_center().items_center().text_size(TEXT.micro).font_semibold()
+        .text_color(t.dim).child(this.hud ? caps("Spaces", TEXT.meta, 700) : "SPACES")))
       .when(!collapsed, (el) =>
         el.child(
           h_flex()
             .px(16)
-            .h(41)
-            .pt(14)
-            .pb(5)
+            .h(HEIGHT.bar)
+            .pt(16)
+            .pb(6)
             .flex_none()
             .items_center()
             .justify_between()
-            .child(this.hud ? hudTitle(t, "Spaces", 14) : div().text_size(11.5).font_medium().text_color(t.dim).child("Spaces"))
+            .child(this.hud ? hudTitle(t, "Spaces", TEXT.name) : div().text_size(TEXT.small).font_medium().text_color(t.dim).child("Spaces"))
             .child(
               h_flex()
                 .gap(10)
@@ -1366,7 +1366,7 @@ export default class Agents extends View {
                 .when(list.length > 0, (el) => el.child(
                   div()
                     .id("ag-sort")
-                    .text_size(11)
+                    .text_size(TEXT.meta)
                     .text_color(t.dim)
                     .hover((s) => s.text_color(t.foreground))
                     .on_click(() => openOverlay({ mod: "agents-tmux", kind: "popup", width: 200, height: 140, ...(this.hud ? { frame: "none" } : {}), props: { sortMenu: true } }))
@@ -1376,7 +1376,7 @@ export default class Agents extends View {
             ),
         ),
       )
-      .when(Boolean(problem) && !collapsed, (el) => el.child(div().px(16).pb(4).text_size(11.5).text_color(t.ansi1).child(problem)))
+      .when(Boolean(problem) && !collapsed, (el) => el.child(div().px(16).pb(4).text_size(TEXT.small).text_color(t.ansi1).child(problem)))
       .child(v_flex().id("ag-list").relative().flex_1().min_h(0).pl(collapsed ? 0 : 8).pr(collapsed ? RAIL_LANE : 8).overflow_y_scrollbar().mode(collapsed ? "scrolling" : "always")
         .when(Boolean(this.drag?.moved), (el) => el.cursor_grabbing())
         .on_mouse_move((e, cx) => this.dragMove(e, cx))

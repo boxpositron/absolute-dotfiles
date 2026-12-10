@@ -17,6 +17,8 @@
     "working": "#00f0ff",
     "blocked": "#fcee0a",
     "done": "#3df5a7",
-    "idle": "#5a5e88"
+    "idle": "#5a5e88",
+    "muted": "#bdbec3",
+    "dim": "#a0a1a6"
   }
 }

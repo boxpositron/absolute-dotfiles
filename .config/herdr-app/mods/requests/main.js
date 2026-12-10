@@ -22,7 +22,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, Input, InputState, Editor, EditorState } from "gpui-base";
 import { exec, hc, home, theme, props, shared, setShared, settings, run, layout, terminals, openOverlay, closeOverlay, notify, nextCommand, checking, playSound } from "herdr";
-import { isHud, mono, display, frame, caps, readout, spinner, button as hudButton, title as hudTitle } from "./hud.js";
+import { isHud, mono, display, frame, caps, readout, spinner, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
 
 const AGENT_STATE = "http://127.0.0.1:4747";
 const POLL = 3000;
@@ -317,10 +317,10 @@ export default class Requests extends View {
   }
 
   chip(t, s, color, { solidFill = false } = {}) {
-    if (this.hud) return div().relative().px(6).h(17).flex_none().flex().items_center()
+    if (this.hud) return div().relative().px(6).h(HEIGHT.chip).flex_none().flex().items_center()
       .children(frame(4, solidFill ? { bg: solid(color) } : { bg: tint(color, "14"), line: tint(color, "80") }))
-      .child(caps(s, 11.5, 700).relative().text_color(solidFill ? solid(t.background) : color));
-    return div().px(5).h(17).flex().flex_none().items_center().rounded(4).font_family(mono()).text_size(10).font_bold()
+      .child(caps(s, TEXT.small, 700).relative().text_color(solidFill ? solid(t.background) : color));
+    return div().px(6).h(HEIGHT.chip).flex().flex_none().items_center().rounded(4).font_family(mono()).text_size(TEXT.caption).font_bold()
       .when(solidFill, (el) => el.bg(solid(color)).text_color(solid(t.background)))
       .when(!solidFill, (el) => el.border_1().border_color(tint(color, "80")).text_color(color))
       .child(s);
@@ -331,13 +331,13 @@ export default class Requests extends View {
     const glyph = icon ? svg(`mods/workspace-chrome/${icon}.svg`).size(12).flex_none() : null;
     if (this.hud) return hudButton(t, id, s, { on, tone: color, icon: glyph?.relative() ?? null }).tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => onClick(cx));
-    return h_flex().id(id).h(24).px(9).gap(5).flex_none().items_center().rounded(5).cursor_pointer().tooltip(tip)
+    return h_flex().id(id).h(HEIGHT.control).px(10).gap(6).flex_none().items_center().rounded(5).cursor_pointer().tooltip(tip)
       .when(on, (el) => el.bg(solid(color)).text_color(solid(t.background)).hover((st) => st.opacity(0.85)))
       .when(!on, (el) => el.border_1().border_color(tint(color, "80")).text_color(color).hover((st) => st.bg(tint(color, "1f")).text_color(t.foreground)))
       .when(Boolean(glyph), (el) => el.child(glyph.text_color(on ? solid(t.background) : color)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => onClick(cx))
-      .child(div().text_size(11.5).font_semibold().child(s));
+      .child(div().text_size(TEXT.small).font_semibold().child(s));
   }
 
   // A bar burning down, as the queue's countdowns: cyan, yellow under half, red under a fifth, the clock pulsing in the
@@ -355,22 +355,22 @@ export default class Requests extends View {
     const left = Math.max(0, to - now), f = Math.min(1, left / Math.max(1, to - from)), lit = Math.ceil(f * CELLS);
     const pending = r.state === "pending";
     const tone = solid(!pending ? t.working : f > 0.5 ? t.working : f > 0.2 ? t.blocked : t.ansi1);
-    return v_flex().id(`fuse-${r.id}`).gap(5)
+    return v_flex().id(`fuse-${r.id}`).gap(6)
       .child(h_flex().gap(6).items_center()
         .child(pending ? svg("mods/workspace-chrome/clock.svg").size(12).flex_none().text_color(tone)
-          : this.hud ? spinner(tone, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(tone).spin(900))
+          : this.hud ? spinner(tone, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(tone).spin(PERIOD.quick))
         .child(this.label(t, label, tone, 11.5))
-        .when(pending, (el) => el.child(div().flex_none().font_family(mono()).text_size(12.5).font_bold().text_color(tone)
-          .when(left > 0 && left <= 60000, (e) => e.loop("opacity", { from: 0.35, to: 1, period: 1000 }))
+        .when(pending, (el) => el.child(div().flex_none().font_family(mono()).text_size(TEXT.body).font_bold().text_color(tone)
+          .when(left > 0 && left <= 60000, (e) => e.loop("opacity", { from: 0.35, to: 1, period: PERIOD.quick }))
           .child(clock(left))))
         .child(div().flex_1())
-        .child(div().flex_none().font_family(mono()).text_size(10.5).text_color(t.dim).child(at)))
+        .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(at)))
       .child(this.hud
         ? h_flex().h(6).gap(2).children(Array.from({ length: CELLS }, (_, i) => div().flex_1().h_full().bg(i < lit ? tone : tone + "1f")
-          .when(i === lit - 1, (el) => el.loop("opacity", { from: 0.4, to: 1, period: 1200 }))))
+          .when(i === lit - 1, (el) => el.loop("opacity", { from: 0.4, to: 1, period: PERIOD.quick }))))
         : div().h(4).w_full().bg(tone + "26")
           .child(div().h_full().w(`${(f * 100).toFixed(3)}%`).bg(tone).transition("width", { duration: 1000, easing: "linear" })))
-      .child(div().text_size(11).text_color(t.muted).child(then));
+      .child(div().text_size(TEXT.meta).text_color(t.muted).child(then));
   }
 
   // A block of code (the command, or a payload it carries), cut short in the tab, then what its checker found: an
@@ -405,7 +405,7 @@ export default class Requests extends View {
 
   // A code block: Herdr's editor once made, plain mono lines until then (a quarter second).
   source(t, key, visible, lang, full) {
-    if (lang === "md") return TextView.markdown(key, visible).selectable().w_full().text_size(12);
+    if (lang === "md") return TextView.markdown(key, visible).selectable().w_full().text_size(TEXT.small);
     this.wanted.push({ key, source: visible, lang, numbers: full });
     const ed = this.editors.get(key);
     const lines = visible.split("\n");
@@ -423,20 +423,20 @@ export default class Requests extends View {
         .when(this.hud, (el) => el.children(frame(5, { bg: tint(t.working, "0a"), line: tint(t.working, "4d") })))
         .when(!this.hud, (el) => el.rounded(6).border_1().border_color(t.border).bg(t.surface))
         .child(div().relative().min_w(0).child(this.source(t, `${key}-${full}`, visible, lang, full))))
-      .when(!full && cut.cut, (el) => el.child(div().text_size(11).text_color(t.dim)
+      .when(!full && cut.cut, (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim)
         .child(`Cut short here (${cut.lines} line${cut.lines === 1 ? "" : "s"} in all): full screen shows all of it.`)))
       .when(Boolean(check), (el) => el.child(check.error
-        ? h_flex().gap(6).items_center().child(this.chip(t, "UNREADABLE", t.ansi1)).child(div().min_w(0).flex_1().text_size(11.5).text_color(t.ansi1).child(check.error))
+        ? h_flex().gap(6).items_center().child(this.chip(t, "UNREADABLE", t.ansi1)).child(div().min_w(0).flex_1().text_size(TEXT.small).text_color(t.ansi1).child(check.error))
         : lint.length === 0
-          ? h_flex().gap(6).items_center().child(this.chip(t, "LINT OK", t.done)).child(div().text_size(11.5).text_color(t.muted).child(`${checker} found nothing`))
-          : v_flex().gap(3)
+          ? h_flex().gap(6).items_center().child(this.chip(t, "LINT OK", t.done)).child(div().text_size(TEXT.small).text_color(t.muted).child(`${checker} found nothing`))
+          : v_flex().gap(4)
             .children(listed.map((l, i) => h_flex().id(`lint-${key}-${i}`).gap(6).items_start()
               .when(l.code > 0, (row) => row.cursor_pointer().tooltip(`Open SC${l.code} on the ShellCheck wiki`)
                 .on_click(() => exec("open", [`https://www.shellcheck.net/wiki/SC${l.code}`]).catch(() => null)))
               .child(this.chip(t, l.level.toUpperCase(), t[LINT[l.level]] ?? t.muted))
-              .child(div().flex_none().font_family(mono()).text_size(10.5).text_color(t.dim).child(`L${l.line}:${l.column}${l.code > 0 ? ` SC${l.code}` : ""}`))
-              .child(div().min_w(0).flex_1().text_size(11.5).text_color(t.foreground).child(l.message))))
-            .when(lint.length > listed.length, (e) => e.child(div().text_size(11).text_color(t.dim).child(`+${lint.length - listed.length} more in full screen`)))));
+              .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(`L${l.line}:${l.column}${l.code > 0 ? ` SC${l.code}` : ""}`))
+              .child(div().min_w(0).flex_1().text_size(TEXT.small).text_color(t.foreground).child(l.message))))
+            .when(lint.length > listed.length, (e) => e.child(div().text_size(TEXT.meta).text_color(t.dim).child(`+${lint.length - listed.length} more in full screen`)))));
   }
 
   // The command laid out, with a copy button and what shellcheck found, then each script it carries encoded, decoded
@@ -448,14 +448,14 @@ export default class Requests extends View {
     const payloads = check?.payloads ?? [];
     const head = (label, sub, tone) => h_flex().gap(8).items_center()
       .child(this.label(t, label, tone))
-      .child(div().min_w(0).truncate().font_family(mono()).text_size(10).text_color(t.dim).child(sub));
+      .child(div().min_w(0).truncate().font_family(mono()).text_size(TEXT.caption).text_color(t.dim).child(sub));
     return v_flex().gap(8)
       .child(head(task ? "Prompt" : "Command", task ? "" : `zsh -lc on ${r.target} \u00b7 linted as bash`, t.muted)
         .child(div().flex_1())
         .child(this.button(t, `copy-${r.id}`, copied ? "Copied" : "Copy", task ? "Copy the prompt" : "Copy the command exactly as sent, payloads and all",
           (cx) => this.copy(r, cx), { tone: copied ? t.done : t.muted, icon: copied ? "check" : "files" })))
       .child(task ? this.code(t, `p-${r.id}`, raw, "md", null, full, "")
-        : !check ? div().font_family(mono()).text_size(12).text_color(t.dim).child(clipped(raw).body)
+        : !check ? div().font_family(mono()).text_size(TEXT.small).text_color(t.dim).child(clipped(raw).body)
         : this.code(t, `c-${r.id}`, check.shown ?? check.formatted, "bash", check, full, "shellcheck"))
       .children(payloads.map((p, i) => v_flex().gap(6)
         .child(head(`Payload ${i + 1}, decoded`, `${p.encoding} \u00b7 ${p.language} \u00b7 ${p.bytes} bytes`, t.blocked))
@@ -473,7 +473,7 @@ export default class Requests extends View {
     else if (!res.ok) { s = `Could not run: ${res.detail ?? ""}`; tone = t.ansi1; }
     else if (res.timedOut) { s = `Stopped at the time limit after ${clock(res.ms)}`; tone = t.ansi1; }
     else { s = `${res.exit !== null ? `Exit ${res.exit}` : `Ended by ${res.signal}`} after ${clock(res.ms)}`; tone = res.exit === 0 ? t.done : t.ansi1; }
-    return div().font_family(mono()).text_size(11.5).font_bold().text_color(tone).child(s);
+    return div().font_family(mono()).text_size(TEXT.small).font_bold().text_color(tone).child(s);
   }
 
   actions(t, r, full) {
@@ -492,18 +492,18 @@ export default class Requests extends View {
           .child(this.button(t, `allow-set-${r.id}`, "Allow\u2026", "Type how many minutes, then Enter",
             (cx) => { this.minutesFor = this.minutesFor === r.id ? null : r.id; this.minutes.focus(); cx.notify(); }, { icon: "clock", on: this.minutesFor === r.id }))
           .child(allow("No limit", null, "Run it, and let this session's run requests to this machine through until the session ends"))))
-        .when(this.minutesFor === r.id, (el) => el.child(h_flex().h(30).px(8).gap(6).items_center().relative()
+        .when(this.minutesFor === r.id, (el) => el.child(h_flex().h(HEIGHT.tool).px(8).gap(6).items_center().relative()
           .when(this.hud, (e) => e.children(frame(5, { bg: tint(t.accent, "0d"), line: tint(t.accent, "b3") })))
           .when(!this.hud, (e) => e.rounded(6).border_1().border_color(tint(t.accent, "99")).bg(t.background))
-          .child(Input.new(this.minutes).relative().flex_1().h_full().text_size(12.5).text_color(t.foreground)))))
+          .child(Input.new(this.minutes).relative().flex_1().h_full().text_size(TEXT.body).text_color(t.foreground)))))
       .when(!busy && !pending, (el) => el.child(h_flex().flex_wrap().gap(6).items_center()
         .when(!full, (e) => e.child(this.button(t, `full-${r.id}`, FINAL.has(r.state) ? "Output" : "Watch",
           FINAL.has(r.state) ? "Open its output full screen" : "Watch it run, full screen", (cx) => this.full(r, cx), { icon: "monitor", on: !FINAL.has(r.state) })))
         .when(r.state === "approved", (e) => e.child(this.button(t, `cancel-${r.id}`, "Cancel", "Stop it before the relay takes it", (cx) => this.settleRequest(r, "cancel", null, cx), { tone: t.ansi1, icon: "x" })))))
       .when(Boolean(busy), (el) => el.child(h_flex().gap(6).items_center()
-        .child(this.hud ? spinner(t.working, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900))
+        .child(this.hud ? spinner(t.working, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
         .child(this.label(t, `${busy}\u2026`, t.working))))
-      .when(Boolean(st) && !busy, (el) => el.child(div().text_size(11.5).text_color(t.ansi1).child(st)));
+      .when(Boolean(st) && !busy, (el) => el.child(div().text_size(TEXT.small).text_color(t.ansi1).child(st)));
   }
 
   card(t, r, now, full, cx) {
@@ -513,20 +513,20 @@ export default class Requests extends View {
     const who = `${r.requester.machine}${r.requester.project ? ` \u00b7 ${r.requester.project}` : ""}`;
     const repo = r.repo ? `${repoName(r.repo.url)}${r.repo.branch ? ` ${r.repo.branch}` : ""} @ ${r.repo.commit.slice(0, 9)}${r.repo.path ? ` \u00b7 ${r.repo.path}` : ""}` : "No repository: runs in the home folder";
     const live = !FINAL.has(r.state);
-    return v_flex().id(`req-${r.id}`).relative().min_w(0).px(12).py(10).gap(9)
+    return v_flex().id(`req-${r.id}`).relative().min_w(0).px(12).py(10).gap(10)
       .when(this.hud, (el) => el.children(frame(8, { bg: tint(tone, live ? "0f" : "08"), line: tint(tone, live ? "99" : "40") })))
       .when(!this.hud, (el) => el.rounded(8).border_1().border_color(tint(tone, live ? "99" : "40")).bg(t.surface))
       .child(h_flex().relative().gap(6).items_center()
         .child(this.chip(t, stateLabel, tone, { solidFill: r.state === "pending" }))
         .child(this.chip(t, kindLabel, t[kindTone] ?? t.muted))
-        .child(div().font_family(mono()).text_size(10.5).text_color(t.dim).child(`#${r.id}`))
+        .child(div().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(`#${r.id}`))
         .child(div().flex_1())
-        .child(div().font_family(mono()).text_size(10.5).text_color(t.dim).tooltip(new Date(r.at).toString()).child(`${hm(r.at)} \u00b7 ${ago(now - r.at)}`)))
+        .child(div().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).tooltip(new Date(r.at).toString()).child(`${hm(r.at)} \u00b7 ${ago(now - r.at)}`)))
       .child(v_flex().relative().gap(2)
         .child(div().min_w(0).text_size(full ? 15 : 13).font_semibold().text_color(t.foreground).when(this.hud, (el) => el.font_family(display()).text_size(full ? 17.5 : 14.5)).child(titleOf(r)))
-        .child(div().min_w(0).truncate().font_family(mono()).text_size(10.5).text_color(t.muted).child(`${who} \u2192 ${r.target}`))
-        .child(div().min_w(0).truncate().font_family(mono()).text_size(10.5).text_color(t.dim).tooltip(r.repo?.url ?? "").child(repo)))
-      .when(Boolean(r.description), (el) => el.child(div().relative().min_w(0).child(TextView.markdown(`d-${r.id}`, r.description).selectable().w_full().text_size(12))))
+        .child(div().min_w(0).truncate().font_family(mono()).text_size(TEXT.meta).text_color(t.muted).child(`${who} \u2192 ${r.target}`))
+        .child(div().min_w(0).truncate().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).tooltip(r.repo?.url ?? "").child(repo)))
+      .when(Boolean(r.description), (el) => el.child(div().relative().min_w(0).child(TextView.markdown(`d-${r.id}`, r.description).selectable().w_full().text_size(TEXT.small))))
       .when(live, (el) => el.child(div().relative().child(this.countdown(t, r, now))))
       .child(div().relative().child(this.command(t, r, full, cx)))
       .when(FINAL.has(r.state), (el) => el.child(div().relative().child(this.outcome(t, r))))
@@ -540,8 +540,8 @@ export default class Requests extends View {
       .when(this.hud, (el) => el.children(frame(6, { bg: tint(t.done, "0d"), line: tint(t.done, "66") })))
       .when(!this.hud, (el) => el.rounded(8).border_1().border_color(tint(t.done, "66")).bg(t.surface))
       .child(v_flex().relative().min_w(0).flex_1().gap(2)
-        .child(div().truncate().text_size(12.5).text_color(t.foreground).child(`${g.machine} \u2192 ${g.target}: run requests go through ${until}`))
-        .child(div().truncate().font_family(mono()).text_size(10.5).text_color(t.dim).child(`session ${g.sid.slice(0, 8)} \u00b7 allowed ${hm(g.at)}`)))
+        .child(div().truncate().text_size(TEXT.body).text_color(t.foreground).child(`${g.machine} \u2192 ${g.target}: run requests go through ${until}`))
+        .child(div().truncate().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(`session ${g.sid.slice(0, 8)} \u00b7 allowed ${hm(g.at)}`)))
       .child(busy ? this.label(t, `${busy}\u2026`, t.working)
         : this.button(t, `revoke-${g.id}`, "Revoke", "End it: this session's run requests wait for you again",
           (cx) => this.act(key, "Revoking", () => settle("grants", g.id, "revoke", null), cx), { tone: t.ansi1, icon: "x" }));
@@ -553,14 +553,15 @@ export default class Requests extends View {
       .child(div().flex_1().h(1).bg(tint(tone, "4d")));
   }
 
-  empty(t, data) {
+  // above: drawn over the earlier requests' fold, so it keeps its own height instead of filling the panel.
+  empty(t, data, above = false) {
     const problem = data?.problem;
     const [title, body, tone] = problem ? ["Can't read requests", problem, t.ansi1]
       : !data?.loaded ? ["Connecting", "Reading requests from agent-state\u2026", t.working]
       : ["Nothing asked", "Sessions on other machines ask here when they need this Mac to run something.", t.muted];
-    return v_flex().flex_1().items_center().justify_center().gap(8).px(24)
-      .child(this.hud ? caps(title, 15, 700).text_color(tone) : div().font_semibold().text_color(tone).child(title))
-      .child(div().text_size(12).text_color(t.muted).text_center().child(body));
+    return v_flex().when(!above, (el) => el.flex_1()).when(above, (el) => el.py(24)).items_center().justify_center().gap(8).px(24)
+      .child(this.hud ? caps(title, TEXT.title, 700).text_color(tone) : div().font_semibold().text_color(tone).child(title))
+      .child(div().text_size(TEXT.small).text_color(t.muted).text_center().child(body));
   }
 
   // The full-screen copy: one request, every finding, and Close (Esc goes to the terminal beside it).
@@ -570,13 +571,13 @@ export default class Requests extends View {
     return v_flex().id("request-detail").track_focus(this.handle).size_full().min_h(0).relative().bg(solid(t.background)).text_color(t.foreground)
       .when(this.hud, (el) => el.children(frame(12, { line: tint(t.accent, "99") })))
       .when(!this.hud, (el) => el.rounded(10).border_1().border_color(t.border))
-      .child(h_flex().relative().h(46).flex_none().px(14).gap(8).items_center().border_b(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
-        .child(this.hud ? hudTitle(t, `Request ${this.detail}`, 17) : div().font_semibold().child(`Request ${this.detail}`))
+      .child(h_flex().relative().h(HEIGHT.bar).flex_none().px(16).gap(8).items_center().border_b(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
+        .child(this.hud ? hudTitle(t, `Request ${this.detail}`, TEXT.display) : div().font_semibold().child(`Request ${this.detail}`))
         .child(div().flex_1())
         .child(this.button(t, "close", "Close", "Close the full-screen view (the request carries on)", (cx) => this.close(cx), { tone: t.muted, icon: "x" })))
       .child(v_flex().id("request-detail-body").relative().flex_1().min_h(0).p(12).gap(10).overflow_y_scrollbar()
         .child(r ? this.card(t, r, now, true, cx) : this.empty(t, { ...data, problem: data?.problem ?? `Request ${this.detail} isn't among the open or recent requests.` }))
-        .when(Boolean(r), (el) => el.child(div().text_size(11).text_color(t.dim)
+        .when(Boolean(r), (el) => el.child(div().text_size(TEXT.meta).text_color(t.dim)
           .child("The terminal shows the request until you approve it, then the run itself. An attended command or agent task opens there as its tmux window: type in it as in any pane. q, Esc or Enter closes the terminal once it ends."))));
   }
 
@@ -594,18 +595,19 @@ export default class Requests extends View {
     const anything = pending.length + active.length + grants.length + earlier.length > 0;
     const status = data?.problem ? ["Offline", t.ansi1] : data?.loaded ? ["Live", t.done] : ["Connecting", t.muted];
     return v_flex().id("requests").track_focus(this.handle).size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden()
-      .bg(t.background).border_1().border_color(pending.length ? tint(t.blocked, "99") : this.hud ? tint(t.accent, "4d") : t.border).text_color(t.foreground).text_size(13)
-      .child(h_flex().h(this.hud ? 46 : 42).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
-        .child(this.hud ? hudTitle(t, "Requests", 17) : div().font_semibold().child("Requests"))
+      .bg(t.background).border_1().border_color(pending.length ? tint(t.blocked, "99") : this.hud ? tint(t.accent, "4d") : t.border).text_color(t.foreground).text_size(TEXT.body)
+      .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
+        .child(this.hud ? hudTitle(t, "Requests", TEXT.display) : div().font_semibold().child("Requests"))
         .when(pending.length > 0, (el) => el.child(h_flex().id("pending").tooltip(`${pending.length} waiting for you`)
           .child(this.hud ? readout(t, pending.length, { status: t.blocked, pulse: true }) : this.chip(t, `${pending.length} waiting`, t.blocked, { solidFill: true }))))
         .child(div().flex_1())
         .child(h_flex().id("live").gap(6).items_center().tooltip(data?.problem ?? "Read from agent-state every 3 seconds")
           .child(div().size(7).flex_none().rounded(this.hud ? 0 : 4).bg(status[1]))
           .child(this.label(t, status[0], status[1]))))
-      .when(Boolean(data?.problem) && anything, (el) => el.child(div().mx(8).mt(6).px(10).py(5).rounded(6).border_1().border_color(tint(t.ansi1, "80"))
-        .text_size(11.5).text_color(t.ansi1).child(`Showing what was read before: ${data.problem}`)))
+      .when(Boolean(data?.problem) && anything, (el) => el.child(div().mx(8).mt(6).px(10).py(6).rounded(6).border_1().border_color(tint(t.ansi1, "80"))
+        .text_size(TEXT.small).text_color(t.ansi1).child(`Showing what was read before: ${data.problem}`)))
       .child(!anything ? this.empty(t, data) : v_flex().id("requests-list").flex_1().min_h(0).px(8).py(8).gap(8).overflow_y_scrollbar()
+        .when(pending.length + active.length + grants.length === 0, (el) => el.child(this.empty(t, data, true)))
         .when(pending.length > 0, (el) => el.child(this.section(t, "Waiting for you", pending.length, t.blocked)).children(pending.map((r) => this.card(t, r, now, false, cx))))
         .when(active.length > 0, (el) => el.child(this.section(t, "Running", active.length, t.working)).children(active.map((r) => this.card(t, r, now, false, cx))))
         .when(grants.length > 0, (el) => el.child(this.section(t, "Allowed", grants.length, t.done)).children(grants.map((g) => this.grantRow(t, g, now))))

@@ -17,7 +17,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState } from "gpui-base";
 import { exec, home, appHome, theme, props, settings, fonts, shared, readTextFile, notify, openOverlay, closeOverlay, nextCommand, watchFolder, window } from "herdr";
-import { INK, PLATE, isHud, display, frame, modalFrame, caps, button as hudButton } from "./hud.js";
+import { INK, PLATE, isHud, display, frame, modalFrame, caps, button as hudButton, TEXT, HEIGHT } from "./hud.js";
 
 // Another machine's things, as the Agents tree marks them.
 const REMOTE = "#fcee0a";
@@ -304,8 +304,8 @@ export default class Diagram extends View {
   // ---- drawing ------------------------------------------------------------
 
   button(t, id, label, tip, act, on = false) {
-    if (this.hud) return hudButton(t, id, label, { on, h: 24 }).tooltip(tip).on_click((_e, cx) => act(cx));
-    return div().id(id).h(26).px(9).flex().flex_none().items_center().rounded(6).cursor_pointer().text_size(12)
+    if (this.hud) return hudButton(t, id, label, { on, h: HEIGHT.control }).tooltip(tip).on_click((_e, cx) => act(cx));
+    return div().id(id).h(HEIGHT.control).px(10).flex().flex_none().items_center().rounded(6).cursor_pointer().text_size(TEXT.small)
       .text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
       .hover((s) => s.bg(on ? t.selected : t.hover).text_color(t.foreground))
       .tooltip(tip).on_click((_e, cx) => act(cx)).child(label);
@@ -314,20 +314,20 @@ export default class Diagram extends View {
   header(t, m) {
     const look = m?.looks?.[this.look], kind = LABEL[m?.kind] ?? "Diagram";
     const chip = this.hud
-      ? h_flex().relative().h(20).px(7).flex_none().items_center().text_color(INK).children(frame(4, { bg: t.working })).child(caps(kind, 12, 700).relative())
-      : div().h(20).px(7).flex().flex_none().items_center().rounded(5).bg(t.working + "26").text_color(t.working)
-        .font_family(monoFont()).text_size(10.5).font_bold().child(kind.toUpperCase());
+      ? h_flex().relative().h(HEIGHT.chip).px(8).flex_none().items_center().text_color(INK).children(frame(4, { bg: t.working })).child(caps(kind, TEXT.small, 700).relative())
+      : div().h(HEIGHT.chip).px(8).flex().flex_none().items_center().rounded(5).bg(t.working + "26").text_color(t.working)
+        .font_family(monoFont()).text_size(TEXT.meta).font_bold().child(kind.toUpperCase());
     const who = [m?.session, m?.window && m.window !== m.session ? m.window : null].filter(Boolean).join(" \u00b7 ");
     return h_flex().flex_none().px(this.hud ? 24 : 16).pt(this.hud ? 16 : 12).pb(10).gap(12).items_center()
       .border_b(1).border_color(this.hud ? t.accent + "40" : t.border)
       .child(v_flex().flex_1().min_w(0).gap(4)
-        .child(h_flex().gap(9).items_center().min_w(0)
+        .child(h_flex().gap(10).items_center().min_w(0)
           .child(chip)
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground)
-            .when(this.hud, (el) => el.font_family(display()).font_weight(700).text_size(19))
-            .when(!this.hud, (el) => el.font_semibold().text_size(15))
+            .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.display))
+            .when(!this.hud, (el) => el.font_semibold().text_size(TEXT.title))
             .child(m?.title ?? "Diagram")))
-        .child(h_flex().gap(7).items_center().font_family(monoFont()).text_size(11).text_color(t.dim)
+        .child(h_flex().gap(8).items_center().font_family(monoFont()).text_size(TEXT.meta).text_color(t.dim)
           .when(Boolean(who), (el) => el.child(div().text_color(t.muted).child(who)))
           .when(Boolean(m?.machine), (el) => el.child(div().text_color(REMOTE).child(m.machine)))
           .when(Boolean(m), (el) => el.child(div().child(when(m.createdAt))))
@@ -368,32 +368,32 @@ export default class Diagram extends View {
           .child(image(`diagrams/${this.id}/${look.png}`).w(w).h(h)))
         .child(this.zoomBar(t, z)))
       .when(Boolean(this.busy), (el) => el.child(h_flex().absolute().top(12).left(0).right(0).justify_center()
-        .child(div().px(12).py(6).bg(solid(t.background)).border_1().border_color(t.working + "80").text_size(12).text_color(t.working).child(this.busy))));
+        .child(div().px(12).py(6).bg(solid(t.background)).border_1().border_color(t.working + "80").text_size(TEXT.small).text_color(t.working).child(this.busy))));
   }
 
   zoomBar(t, z) {
     const zoom = this.zoom;
     const button = (id, label, tip, on, act) => (this.hud
-      ? hudButton(t, id, label, { on, h: 24 }).min_w(26).justify_center()
-      : div().id(id).h(24).min_w(26).px(7).flex_none().flex().items_center().justify_center()
-        .rounded(6).cursor_pointer().text_size(12).text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
+      ? hudButton(t, id, label, { on, h: HEIGHT.control }).min_w(26).justify_center()
+      : div().id(id).h(HEIGHT.control).min_w(26).px(8).flex_none().flex().items_center().justify_center()
+        .rounded(6).cursor_pointer().text_size(TEXT.small).text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
         .hover((s) => s.bg(on ? t.selected : t.hover)).child(label))
       .tooltip(tip).on_click((_e, cx) => act(cx));
     return h_flex().absolute().left(0).right(0).bottom(12).justify_center()
       .child(h_flex().id("dg-zoom").flex_none().items_center().gap(this.hud ? 4 : 2)
-        .when(!this.hud, (el) => el.p(3).rounded(9).bg(t.surface).border_1().border_color(t.border).shadow_lg())
+        .when(!this.hud, (el) => el.p(4).rounded(9).bg(t.surface).border_1().border_color(t.border).shadow_lg())
         .when(this.hud, (el) => el.relative().p(6).children(frame(8, { bg: PLATE, line: t.working + "80" })))
         .child(button("dg-zoom-out", "\u2212", "Zoom out (-)", false, (cx) => this.zoomStep(-1, cx)))
         .child(button("dg-zoom-actual", `${Math.round(z.s * 100)}%`, "Actual size (0)", Math.abs(z.s - 1) < 0.001, (cx) => this.setZoom(1, cx)).min_w(52))
         .child(button("dg-zoom-in", "+", "Zoom in (+)", false, (cx) => this.zoomStep(1, cx)))
-        .child(div().w(1).h(14).mx(3).bg(this.hud ? t.accent + "59" : t.border))
+        .child(div().w(1).h(14).mx(4).bg(this.hud ? t.accent + "59" : t.border))
         .child(button("dg-zoom-fit", "Fit", "Zoom to fit: the whole picture (F)", zoom === "fit" || (z.fit < 1 && Math.abs(z.s - z.fit) < 0.001), (cx) => this.setZoom("fit", cx))));
   }
 
   note(t, text) {
     return div().id("dg-note").flex_none().max_h(150).overflow_hidden().px(this.hud ? 24 : 16).py(10)
       .border_t(1).border_color(this.hud ? t.accent + "33" : t.border)
-      .child(TextView.markdown("dg-note-text", text).selectable().w_full().text_size(13));
+      .child(TextView.markdown("dg-note-text", text).selectable().w_full().text_size(TEXT.body));
   }
 
   // The session's diagrams, oldest first, this one outlined. The scrolling row sits in a box of fixed height: a scroll
@@ -410,7 +410,7 @@ export default class Diagram extends View {
             .border_1().border_color(on ? t.accent : this.hud ? t.accent + "33" : t.border).when(!this.hud, (d) => d.rounded(6))
             .hover((st) => st.border_color(on ? t.accent : t.working))
             .child(image(`diagrams/${m.id}/${l.png}`).w(w).h(h)))
-          .child(div().w_full().truncate().text_size(10.5).text_color(on ? t.foreground : t.dim).child(m.title));
+          .child(div().w_full().truncate().text_size(TEXT.meta).text_color(on ? t.foreground : t.dim).child(m.title));
       })));
   }
 
@@ -423,7 +423,7 @@ export default class Diagram extends View {
       : this.mode === "source"
         ? div().flex_1().min_h(0).px(8).py(8).child(this.code ? Editor.new(this.code).size_full() : div())
         : look ? this.picture(t, look) : div().flex_1();
-    return v_flex().id("diagram").track_focus(this.handle).size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+    return v_flex().id("diagram").track_focus(this.handle).size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(TEXT.body)
       .when(this.hud, (el) => el.relative().p(1).children(modalFrame(t, 16)))
       .when(!this.hud, (el) => el.rounded(12).bg(solid(t.background)).border_1().border_color(t.accent + "99").shadow_2xl())
       .on_mouse_down("left", () => this.handle.focus())

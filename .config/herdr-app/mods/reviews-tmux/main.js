@@ -4,13 +4,13 @@
 import { View, div, svg, list } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, Button, Checkbox, TextView, Editor, EditorState, Input, InputState, Textarea, TextareaState } from "gpui-base";
 import { exec, home, theme, props, shared, setShared, checking, readTextFile, openOverlay, closeOverlay, nextCommand } from "herdr";
-import { INK, isHud, spinner, display, mono, fill, frame, modalFrame, caps, readout, button as hudButton, title as hudTitle } from "./hud.js";
+import { INK, isHud, spinner, display, mono, fill, frame, modalFrame, caps, readout, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
 
 const COMMAND = () => [`${home()}/.bun/bin/bun`, `${home()}/.local/bin/pr-review`];
 const SEVERITIES = ["blocker", "major", "minor", "nit"];
 const MODES = ["manual", "semi", "auto"];
 const TONE = { blocker: "ansi1", major: "ansi3", minor: "ansi6", nit: "dim" };
-const UI = { body: 13, small: 11.5, title: 16, prose: 14, gap: 8, inset: 12, radius: 6, control: 26, findingIndent: 28 };
+const UI = { body: TEXT.body, small: TEXT.small, title: TEXT.title, prose: TEXT.name, gap: 8, inset: 12, radius: 6, control: HEIGHT.control, findingIndent: 28 };
 const solid = (c) => typeof c === "string" && c.length === 9 ? c.slice(0, 7) : c;
 const message = (e) => e instanceof Error ? e.message : String(e);
 const refresh = () => setShared("pr.reviews.refresh", (shared("pr.reviews.refresh") ?? 0) + 1);
@@ -320,22 +320,22 @@ export default class Reviews extends View {
   }
 
   badge(t, text, color = t.muted) {
-    if (this.hud) return div().relative().px(6).h(16).flex_none().flex().items_center()
+    if (this.hud) return div().relative().px(6).h(HEIGHT.badge).flex_none().flex().items_center()
       .children(frame(4, { bg: solid(color) + "14", line: solid(color) + "80" }))
-      .child(caps(text, 11, 700).relative().text_color(color));
-    return div().px(5).py(1).flex_none().rounded(4).border_1().border_color(t.border).text_size(UI.small).text_color(color).child(text);
+      .child(caps(text, TEXT.meta, 700).relative().text_color(color));
+    return div().px(6).py(1).flex_none().rounded(4).border_1().border_color(t.border).text_size(UI.small).text_color(color).child(text);
   }
 
   // A small state word beside a PR: HUD capitals, else the usual small text.
   label(t, text, color) {
-    return this.hud ? caps(text, 11.5, 600).text_color(color) : div().text_size(UI.small).text_color(color).child(text);
+    return this.hud ? caps(text, TEXT.small, 600).text_color(color) : div().text_size(UI.small).text_color(color).child(text);
   }
 
   // HUD severity chip: a solid tone block with dark capitals and a slanted end.
   chip(t, text, color) {
     const tone = solid(color);
-    return h_flex().h(18).flex_none()
-      .child(h_flex().h_full().pl(7).pr(3).items_center().bg(tone).text_color(INK).child(caps(text, 11.5, 700)))
+    return h_flex().h(HEIGHT.chip).flex_none()
+      .child(h_flex().h_full().pl(8).pr(4).items_center().bg(tone).text_color(INK).child(caps(text, TEXT.small, 700)))
       .child(div().relative().w(7).h_full().child(fill([[["0%", "0%"], ["100%", "0%"], ["0%", "100%"]]], tone)));
   }
 
@@ -350,7 +350,7 @@ export default class Reviews extends View {
 
   // A form field's name: HUD capitals, else the usual small text.
   field(t, text) {
-    return this.hud ? caps(text, 11.5, 600).text_color(t.muted) : div().text_size(UI.small).child(text);
+    return this.hud ? caps(text, TEXT.small, 600).text_color(t.muted) : div().text_size(UI.small).child(text);
   }
 
   prRow(t, repo, pr) {
@@ -360,7 +360,7 @@ export default class Reviews extends View {
     const counts = [automated, r?.state === "done" ? r : null].filter(Boolean);
     return v_flex().id(id).py(UI.gap).gap(6).border_b(1).border_color(this.hud ? t.accent + "33" : t.border)
       .child(div().font_semibold().text_color(t.foreground)
-        .when(this.hud, (el) => el.font_family(display()).font_weight(700).text_size(15)).child(`#${pr.number} ${pr.title}`))
+        .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.title)).child(`#${pr.number} ${pr.title}`))
       .child(h_flex().gap(6).flex_wrap().text_size(UI.small).text_color(t.muted)
         .child(`${pr.author} · ${elapsed(Date.now() - Date.parse(pr.updated_at))} ago`)
         .when(pr.draft, (el) => el.child(this.badge(t, "Draft")))
@@ -369,7 +369,7 @@ export default class Reviews extends View {
       .child(h_flex().gap(6).flex_wrap().items_center()
         .when(!r, (el) => el.child(this.label(t, "Not reviewed", t.dim)))
         .when(r?.state === "running", (el) => el
-          .child(this.hud ? spinner(t.working, 12, 1200) : svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(1200))
+          .child(this.hud ? spinner(t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(PERIOD.quick))
           .child(this.label(t, `Reviewing ${elapsed(Date.now() - Date.parse(r.started_at))}`, t.working)))
         .when(r?.state === "failed", (el) => el.child(this.label(t, "Failed", t.ansi1).tooltip(r.error ?? "Review failed")))
         .when(r?.state === "done" && Boolean(r.error), (el) => el.child(this.badge(t, "Post failed", t.ansi1).tooltip(r.error)))
@@ -411,12 +411,12 @@ export default class Reviews extends View {
   // A state in place of the list: a ringed icon in its tone, a title, what it means, and a way on.
   notice(t, { icon, tone, title, body = null, action = null, spin = false }) {
     const ring = solid(tone), mark = svg(`mods/workspace-chrome/${icon}.svg`).size(20).text_color(ring);
-    return v_flex().id("reviews-notice").flex_1().min_h(220).items_center().justify_center().gap(10).px(24).py(28)
+    return v_flex().id("reviews-notice").flex_1().min_h(220).items_center().justify_center().gap(10).px(24).py(32)
       .child(div().size(46).flex_none().flex().items_center().justify_center()
         .when(!this.hud, (el) => el.rounded(23).bg(`${ring}1f`).border_1().border_color(`${ring}66`))
         .when(this.hud, (el) => el.relative().children(frame(8, { bg: `${ring}1f`, line: `${ring}80` })))
-        .child(spin ? mark.spin(1200) : mark))
-      .child(this.hud ? caps(title, 15, 700).text_center().text_color(t.foreground)
+        .child(spin ? mark.spin(PERIOD.quick) : mark))
+      .child(this.hud ? caps(title, TEXT.title, 700).text_center().text_color(t.foreground)
         : div().font_semibold().text_size(UI.body + 1).text_center().text_color(t.foreground).child(title))
       .when(Boolean(body), (el) => el.child(div().max_w(340).text_size(UI.small).line_height(1.45).text_center().text_color(t.muted).child(body)))
       .when(Boolean(action), (el) => el.child(div().pt(4).child(action)));
@@ -430,7 +430,7 @@ export default class Reviews extends View {
       .when(this.hud, (el) => el.relative().children(frame(6, { bg: `${red}14`, line: `${red}80` })))
       .child(div().mt(1).flex_none().child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).text_color(red)))
       .child(v_flex().min_w(0).gap(2)
-        .child(this.hud ? caps(title, 12.5, 700).text_color(red) : div().font_semibold().text_size(UI.small).text_color(red).child(title))
+        .child(this.hud ? caps(title, TEXT.body, 700).text_color(red) : div().font_semibold().text_size(UI.small).text_color(red).child(title))
         .child(div().text_size(UI.small).line_height(1.45).text_color(t.muted).child(body)));
   }
 
@@ -464,8 +464,8 @@ export default class Reviews extends View {
     });
     return v_flex().id("reviews").track_focus(this.handle).size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden()
       .bg(t.background).border_1().border_color(this.hud ? t.accent + "4d" : t.border).text_color(t.foreground).text_size(UI.body)
-      .child(h_flex().h(this.hud ? 46 : 42).flex_none().px(UI.inset).gap(UI.gap).items_center().border_b(1).border_color(this.hud ? t.accent + "33" : t.border)
-        .child(this.hud ? hudTitle(t, "Reviews", 17) : div().font_semibold().child("Reviews"))
+      .child(h_flex().h(HEIGHT.bar).flex_none().px(UI.inset).gap(UI.gap).items_center().border_b(1).border_color(this.hud ? t.accent + "33" : t.border)
+        .child(this.hud ? hudTitle(t, "Reviews", TEXT.display) : div().font_semibold().child("Reviews"))
         .child(this.hud ? readout(t, count) : this.badge(t, String(count)))
         .child(div().flex_1())
         .children(["here", "all"].map((s) => this.action(t, `scope-${s}`, s === "here" ? "Here" : "All", () => setShared("pr.reviews.scope", s), false, current === s))))
@@ -496,7 +496,7 @@ export default class Reviews extends View {
     const tone = done ? t.dim : t[TONE[f.severity]];
     return v_flex().id(`finding-${f.id}`).gap(UI.gap)
       .when(!this.hud, (el) => el.py(UI.inset).border_b(1).border_color(t.border))
-      .when(this.hud, (el) => el.relative().p(14).children(frame(10, { bg: t.chrome, line: solid(tone) + "80" })))
+      .when(this.hud, (el) => el.relative().p(16).children(frame(10, { bg: t.chrome, line: solid(tone) + "80" })))
       .text_color(done ? t.dim : t.foreground)
       .child(Checkbox.new(`pick-${f.id}`).checked(checked).disabled(done || this.posting).accessibility_label(`Post ${f.severity}: ${f.title}`)
         .flex().gap(UI.gap).items_start().rounded(this.hud ? 0 : 4).border_1().border_color(this.hud ? t.background : solid(t.background))
@@ -558,7 +558,7 @@ export default class Reviews extends View {
     const { line, path } = row;
     const color = line.kind === "+" ? t.done : line.kind === "-" ? t.ansi1 : t.foreground;
     const open = line.new !== null && this.review.state === "done" && !this.commentAt && !this.saving && !this.posting;
-    return div().pb(1).child(h_flex().w_full().min_h(24).items_start().gap(UI.gap).px(6).py(2)
+    return div().pb(1).child(h_flex().w_full().min_h(HEIGHT.control).items_start().gap(UI.gap).px(6).py(2)
       .bg(line.kind === "+" || line.kind === "-" ? solid(color) + "12" : solid(t.background))
       .text_color(color).font_family("Menlo").text_size(UI.small).rounded(this.hud ? 0 : 3)
       .when(open, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
@@ -571,13 +571,13 @@ export default class Reviews extends View {
 
   commentForm(t) {
     return v_flex().flex_none().p(UI.inset).gap(UI.gap).border_t(1).border_color(t.working).bg(solid(t.chrome))
-      .child(this.hud ? h_flex().gap(6).items_center().child(caps("Comment on", 13, 700).text_color(t.accent))
+      .child(this.hud ? h_flex().gap(6).items_center().child(caps("Comment on", TEXT.body, 700).text_color(t.accent))
         .child(div().font_family(mono()).child(`${this.commentAt.path}:${this.commentAt.line}`))
         : div().font_semibold().child(`Comment on ${this.commentAt.path}:${this.commentAt.line}`))
-      .child(h_flex().gap(6).items_center().flex_wrap().child(this.hud ? caps("Severity", 11.5, 600).text_color(t.muted) : "Severity")
+      .child(h_flex().gap(6).items_center().flex_wrap().child(this.hud ? caps("Severity", TEXT.small, 600).text_color(t.muted) : "Severity")
         .children(SEVERITIES.map((s) => this.action(t, `severity-${s}`, s, (cx) => { this.severity = s; cx.notify(); }, this.saving, this.severity === s))))
       .child(this.field(t, "Title"))
-      .child(Input.new(this.commentTitle).h(30).w_full().px(UI.gap).bg(solid(t.background)).border_1().border_color(t.border)
+      .child(Input.new(this.commentTitle).h(HEIGHT.tool).w_full().px(UI.gap).bg(solid(t.background)).border_1().border_color(t.border)
         .focus((s) => s.border_color(t.working)).text_color(t.foreground).accessibility_label("Comment title"))
       .child(this.field(t, "Body"))
       .child(Textarea.new(this.commentBody).h(72).w_full().px(UI.gap).bg(solid(t.background)).border_1().border_color(t.border)
@@ -603,11 +603,11 @@ export default class Reviews extends View {
       .on_key_down((e, cx) => { if (e.keystroke === "escape") { cx.stop_propagation(); closeOverlay(props().overlay); } })
       .child(v_flex().flex_none().gap(UI.gap).border_b(1).border_color(rule)
         .when(!this.hud, (el) => el.p(20))
-        .when(this.hud, (el) => el.px(20).pt(18).pb(14))
+        .when(this.hud, (el) => el.px(20).pt(20).pb(16))
         .child(h_flex().gap(UI.inset).items_start()
           .child(this.hud ? h_flex().flex_1().min_w(0).gap(UI.inset).items_center()
-            .child(hudTitle(t, "Review", 16))
-            .when(Boolean(r), (el) => el.child(div().min_w(0).flex_1().truncate().font_family(display()).font_weight(700).text_size(18).text_color(t.foreground).child(`#${r.pr.number} ${r.pr.title}`)))
+            .child(hudTitle(t, "Review", TEXT.display))
+            .when(Boolean(r), (el) => el.child(div().min_w(0).flex_1().truncate().font_family(display()).font_weight(600).text_size(TEXT.display).text_color(t.foreground).child(`#${r.pr.number} ${r.pr.title}`)))
             : div().flex_1().min_w(0).font_semibold().text_size(UI.title).child(r ? `#${r.pr.number} ${r.pr.title}` : "Review"))
           .child(this.hud ? this.closeButton(t) : this.action(t, "review-close", "Esc", () => closeOverlay(props().overlay))))
         .when(Boolean(r), (el) => el.child(h_flex().gap(UI.gap).flex_wrap().text_size(UI.small).text_color(t.muted)
@@ -630,7 +630,7 @@ export default class Reviews extends View {
         .when(Boolean(this.problem), (el) => el.child(div().text_color(t.ansi1).child(this.problem)))
         .when(!r && !this.problem, (el) => el.child(div().text_color(t.muted).child("Reading review...")))
         .when(r?.state === "running", (el) => el.child(h_flex().gap(UI.gap).items_center()
-          .child(this.hud ? spinner(t.working, 14, 1200) : svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(1200))
+          .child(this.hud ? spinner(t.working, 14, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(PERIOD.quick))
           .child(`${r.phase ?? "fetching"}: review running. Findings will appear here.`)))
         .when(r?.state === "failed", (el) => el.child(v_flex().gap(UI.gap)
           .child(div().text_color(t.ansi1).child(r.error || "Review failed. Re-run from the panel."))

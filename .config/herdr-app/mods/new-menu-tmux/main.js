@@ -3,7 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
-import { modalFrame, caps, mono } from "./hud.js";
+import { modalFrame, caps, mono, TEXT, HEIGHT } from "./hud.js";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -46,7 +46,7 @@ export default class NewMenu extends View {
   row(id, icon, name, action, hint = "", enabled = true) {
     const t = theme();
     const hot = enabled && this.hover === id;
-    return h_flex().id(id).relative().h(30).px(10).gap(10).items_center().flex_none()
+    return h_flex().id(id).relative().h(HEIGHT.row).px(10).gap(10).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.cursor_pointer())
       .when(hot, el => el.bg(t.accent + "26").child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)))
       .on_hover((hovered, cx) => {
@@ -55,14 +55,14 @@ export default class NewMenu extends View {
         cx.notify();
       })
       .on_click(() => { if (enabled) { closeOverlay(props().overlay); action(); } })
-      .child(icon).child(div().flex_1().min_w(0).truncate().child(name)).child(div().flex_none().font_family(mono()).text_size(10.5).text_color(t.dim).child(hint));
+      .child(icon).child(div().flex_1().min_w(0).truncate().child(name)).child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(hint));
   }
   render() {
     const t = theme();
     const space = spaces().find(s => s.active);
     const installed = this.agents.filter(a => a.installed);
     const choices = this.failed ? installed : [...installed, ...this.agents.filter(a => !a.installed).slice(0, 2)];
-    return v_flex().min_h(0).w_full().h(Math.min(491, 173 + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 30)).p(8).text_size(12.8)
+    return v_flex().min_h(0).w_full().h(Math.min(491, 173 + Math.max(1, choices.length + (this.failed ? 1 : 0)) * 30)).p(8).text_size(TEXT.body)
       .id("new-menu").relative().track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -72,15 +72,15 @@ export default class NewMenu extends View {
         run("tab.new", { name: agent.name, space: space?.id, argv: agent.run });
       })
       .children(modalFrame(t, 12))
-      .child(this.row("terminal", svg("icons/shell.svg").size(14), caps("Terminal", 14), () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
-      .child(div().px(10).pt(8).pb(4).child(caps("Start an agent", 12.5, 700).text_color(t.accent)))
+      .child(this.row("terminal", svg("icons/shell.svg").size(14), caps("Terminal", TEXT.name), () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
+      .child(div().px(10).pt(8).pb(4).child(caps("Start an agent", TEXT.body, 700).text_color(t.accent)))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
           () => run("tab.new", { name: a.name, space: space?.id, argv: a.run }), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
-        .when(this.failed || this.agents.length === 0, el => el.child(div().px(10).py(6).text_color(t.dim).child(caps(this.failed ? "Could not check installed agents" : "Checking installed agents…", 13, 500)))))
+        .when(this.failed || this.agents.length === 0, el => el.child(div().px(10).py(6).text_color(t.dim).child(caps(this.failed ? "Could not check installed agents" : "Checking installed agents…", TEXT.body, 500)))))
       .child(div().h(1).mx(8).my(4).bg(t.accent + "59"))
-      .child(this.row("space", div().w(14).font_family(mono()).child("+"), caps("New space", 14), () => run("space.new"), shortcut("space.new")))
-      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), caps("New worktree…", 14), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
-      .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), caps("Open worktree\u2026", 14), () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
+      .child(this.row("space", div().w(14).font_family(mono()).child("+"), caps("New space", TEXT.name), () => run("space.new"), shortcut("space.new")))
+      .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), caps("New worktree…", TEXT.name), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
+      .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), caps("Open worktree\u2026", TEXT.name), () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));
   }
 }

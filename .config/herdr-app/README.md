@@ -318,6 +318,22 @@ A server added as a Herdr machine (`hc machine add <machine>`, with herdr-core i
 
 A session attached from mosh and from Herdr at once is sized to the client used last.
 
+## Design scale
+
+Every mod draws from one scale, set after a design system audit on 2026-12-10. `hud.js` owns it (`TEXT`, `HEIGHT`, `MOTION`, `PERIOD`), so change a value there and sync the copies, rather than writing a new number in a mod. A mod that keeps its own table of sizes (Reviews' `UI`, the picker's row heights) points its entries at these.
+
+| Scale | Values | Use |
+|---|---|---|
+| Text (`TEXT`) | micro 9, caption 10, meta 11, small 12, body 13, name 14, title 15, display 18 | `text_size(TEXT.meta)`, `caps(label, TEXT.body)`. Panel, folded-bar and dialog titles are `display`; space and session names in the display face are `name` |
+| Spacing | 2, 4, 6, 8, 10, 12, 16, 20, 24 | Padding, margins and gaps. 1 is a hairline. Larger values are layout, not spacing: the sidebar's grip gutter (22), tree indents (28, 39, 40) and the rail (76) |
+| Height (`HEIGHT`) | badge 16, chip 18, small 20, control 24, row 28, head 30, tool 32, bar 40, double 44, dialog 56 | By the control's job: a count beside text, a state chip or tag, a compact button or one line of the context strip, a button or toggle, a list, menu or tab row, a section head in a list, a field, toolbar, footer, card head or picker row, a panel header or large search field, a two-line row, a dialog header. Drawing geometry (tree lines, edge marks, logo bars), diff lines, image boxes and content clamps keep their own numbers |
+| Motion (`MOTION`) | state 150 ms | A row sliding or fading into place |
+| Loops (`PERIOD`) | quick 900, pulse 1600, slow 2400 ms | Spinners and working, attention pulses (needs you, failed, countdowns), background work |
+| Weight | 600, and 700 only for the HUD's capitals, readout numbers, one-glyph badges and the status bar keys | Names and titles in the display face are 600 |
+| Text colour | `muted` #bdbec3, `dim` #a0a1a6 in `themes/netrunner.json` | Herdr derives both from the foreground otherwise; these values keep dim text at 4.5:1 or better on the brightest row wash in the sidebar |
+
+Corner radii are not on the scale yet: the HUD squares them (`sq()`), so they show only in `ash`.
+
 ## Watch out
 
 - Herdr hot-reloads a mod when it sees the mod's files change, and it doesn't see edits made through the link. After editing `mods/omo-tmux/`, switch layouts away and back (Cmd+Shift+L) or restart Herdr. Check a mod with `herdr-app check ~/.config/herdr-app/mods/omo-tmux`.

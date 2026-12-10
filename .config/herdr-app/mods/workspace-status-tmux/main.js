@@ -19,7 +19,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, theme, run, window as appWindow, keys, focused, shared, terminals, layout, fonts, settings } from "herdr";
-import { INK, PLATE, isHud, fill, outline, cut, caps, slash, readout } from "./hud.js";
+import { INK, PLATE, isHud, fill, outline, cut, caps, slash, readout, TEXT, HEIGHT } from "./hud.js";
 
 const CHECKLIST = "\u{F45E}", PULL_REQUEST = "\u{F407}";
 const WHITE = "#ffffff", BLACK = "#000000", GREY = "#2f323c", CREAM = "#f4ecd8", CREAM_HOVER = "#e3d8bd";
@@ -38,7 +38,7 @@ function nerdFont() {
 function glyph(char, fallback) {
   const font = nerdFont();
   if (!font) return svg(`mods/workspace-chrome/${fallback}.svg`).size(13);
-  return div().w(15).flex_none().flex().items_center().justify_center().font_family(font).text_size(13).child(char);
+  return div().w(15).flex_none().flex().items_center().justify_center().font_family(font).text_size(TEXT.body).child(char);
 }
 
 const icon = (name) => svg(`mods/workspace-chrome/${name}.svg`).size(13);
@@ -131,11 +131,11 @@ export default class WorkspaceStatus extends View {
       .child(seg().id(`${id}-key`).px(10).gap(6).bg(CREAM).text_color(BLACK).child(mark).child(text)
         .when(Boolean(click), (el) => el.hover((s) => s.bg(CREAM_HOVER))))
       .when(n !== null, (el) => el.child(seg().px(8).pt(4).bg(GREY).text_color(WHITE).border_b(4).border_color(status ?? GREY)
-        .font_family(mono).text_size(13).child(String(n))))
+        .font_family(mono).text_size(TEXT.body).child(String(n))))
       .when(Boolean(tip), (el) => el.tooltip(tip))
       .when(Boolean(click), (el) => el.cursor_pointer().on_click(click));
     const key = this.paletteKey();
-    return h_flex().size_full().pr(14).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
+    return h_flex().size_full().pr(16).items_center().bg(t.chrome).border_t(1).border_color(t.border).text_size(TEXT.small).text_color(t.muted)
       .child(item("machine-chip", machine.mark, machine.label))
       .when(Boolean(branch), el => el.child(item("branch-chip", icon("branch"), branch)))
       .children(items.map((c) => item(`${c.id}-chip`, c.mark, c.label, c)))
@@ -144,28 +144,28 @@ export default class WorkspaceStatus extends View {
   }
 
   hud(t, machine, branch, items, mono) {
-    const item = (c) => h_flex().id(`${c.id}-chip`).h_full().flex_none().items_center().gap(7).px(8)
-      .child(h_flex().items_center().gap(6).text_color(c.status && c.pulse ? c.status : t.accent).child(c.mark).child(caps(c.label, 14)))
+    const item = (c) => h_flex().id(`${c.id}-chip`).h_full().flex_none().items_center().gap(8).px(8)
+      .child(h_flex().items_center().gap(6).text_color(c.status && c.pulse ? c.status : t.accent).child(c.mark).child(caps(c.label, TEXT.name)))
       .child(readout(t, c.n, { status: c.status, pulse: Boolean(c.pulse) }))
       .when(Boolean(c.tip), (el) => el.tooltip(c.tip))
       .when(Boolean(c.click), (el) => el.cursor_pointer().on_click(c.click).hover((s) => s.bg(t.accent + "1f")));
     const key = this.paletteKey();
     const capWidth = key ? 18 + [...key].length * 10 : 0;
-    const keycap = key && div().relative().w(capWidth).h(18).flex_none().flex().items_center().justify_center()
+    const keycap = key && div().relative().w(capWidth).h(HEIGHT.chip).flex_none().flex().items_center().justify_center()
       .child(outline(cut(capWidth, 18, 5, 0.5), t.muted))
-      .child(div().relative().font_family(mono).font_weight(700).text_size(11.5).text_color(t.foreground).child(key));
-    return h_flex().relative().size_full().items_center().bg(PLATE).text_size(12)
+      .child(div().relative().font_family(mono).font_weight(700).text_size(TEXT.small).text_color(t.foreground).child(key));
+    return h_flex().relative().size_full().items_center().bg(PLATE).text_size(TEXT.small)
       .child(div().absolute().top(0).left(0).right(0).h(1).bg(t.accent + "73"))
       .child(h_flex().id("machine-chip").h_full().flex_none()
-        .child(h_flex().h_full().pl(12).pr(4).gap(7).items_center().bg(t.blocked).text_color(INK).child(machine.mark).child(caps(machine.label, 15, 700)))
+        .child(h_flex().h_full().pl(12).pr(4).gap(8).items_center().bg(t.blocked).text_color(INK).child(machine.mark).child(caps(machine.label, TEXT.title, 700)))
         .child(div().relative().w(14).h_full().flex_none().child(fill([[["0%", "0%"], ["100%", "0%"], ["0%", "100%"]]], t.blocked))))
       .when(Boolean(branch), (el) => el.child(h_flex().id("branch-chip").h_full().flex_none().items_center().gap(6).pl(6).pr(8).text_color(t.working)
-        .child(icon("branch")).child(div().font_family(mono).text_size(12).child(branch))))
+        .child(icon("branch")).child(div().font_family(mono).text_size(TEXT.small).child(branch))))
       .children(items.flatMap((c) => [slash(t.accent + "8c"), item(c)]))
       .child(div().flex_1())
       .child(h_flex().id("palette").h_full().flex_none().items_center().gap(8).pr(12).cursor_pointer().on_click(() => run("app.palette"))
         .when(Boolean(keycap), (el) => el.child(keycap))
-        .child(caps("Commands", 13.5).text_color(t.muted)))
+        .child(caps("Commands", TEXT.name).text_color(t.muted)))
       .child(div().relative().w(14).h_full().flex_none().child(fill([[["100%", "0%"], ["100%", "100%"], ["0%", "100%"]]], t.blocked)));
   }
 }
