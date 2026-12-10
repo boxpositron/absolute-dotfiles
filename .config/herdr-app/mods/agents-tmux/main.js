@@ -1380,7 +1380,10 @@ export default class Agents extends View {
       .child(v_flex().id("ag-list").relative().flex_1().min_h(0).pl(collapsed ? 0 : 8).pr(collapsed ? RAIL_LANE : 8).overflow_y_scrollbar().mode(collapsed ? "scrolling" : "always")
         .when(Boolean(this.drag?.moved), (el) => el.cursor_grabbing())
         .on_mouse_move((e, cx) => this.dragMove(e, cx))
-        .on_mouse_up("left", (_e, cx) => this.dragEnd(cx))
+        // Every release ends a press, including one on a control inside a row (a fold chevron, a header's +) whose
+        // click stops propagation: a list on_mouse_up never heard those, so the press stayed armed and the next move
+        // dragged the row.
+        .on_window_mouse_up("left", (_e, cx) => this.dragEnd(cx))
         .on_hover((on, cx) => { if (!on) this.dragEnd(cx, false); })
         .children(rows)
         .when(Boolean(lifted) && !collapsed, (el) => el.child(lifted)));
