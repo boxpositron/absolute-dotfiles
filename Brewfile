@@ -57,6 +57,7 @@ brew "diffstat"
 
 # Editors and code tools
 brew "neovim"
+brew "tree-sitter-cli" # nvim-treesitter builds its parsers with it
 brew "luarocks"
 brew "shfmt" # Herdr's Requests pane lays out commands with it
 brew "shellcheck" # and lints them

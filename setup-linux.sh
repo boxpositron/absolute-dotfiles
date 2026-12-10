@@ -18,12 +18,18 @@ STEPS="packages docker links shell runtimes ai services ssh firewall"
 DOTFILES=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
 NVM_DIR=$HOME/.config/nvm
 NODE_VERSION=22
+# The Mac's versions (Homebrew), and the oldest each may be: the nvim config's plugins need Neovim 0.12
+# (nvim-treesitter's main branch), nvim-treesitter builds parsers with tree-sitter 0.26.1 or newer, and
+# .zshrc runs `fzf --zsh`, which came in fzf 0.48.
+NVIM_VERSION=0.12.6 NVIM_MIN=0.12
+FZF_VERSION=0.71.0 FZF_MIN=0.48
+TREE_SITTER_VERSION=0.27.2 TREE_SITTER_MIN=0.26.1
 NPM_GLOBALS="oh-my-claude-sisyphus"
 DRY_RUN=false
 export DEBIAN_FRONTEND=noninteractive
 
 APT_PACKAGES="build-essential ca-certificates curl wget gnupg git zsh tmux mosh jq unzip zip ripgrep
-fd-find fzf direnv neovim python3 python3-venv python3-pip just uidmap dbus-user-session slirp4netns
+fd-find direnv python3 python3-venv python3-pip just uidmap dbus-user-session slirp4netns
 ufw unattended-upgrades"
 REPO_PACKAGES="gh 1password-cli cloudflared docker-ce docker-ce-cli containerd.io docker-buildx-plugin
 docker-compose-plugin docker-ce-rootless-extras"
@@ -77,7 +83,7 @@ run_remote() {
 
 describe() {
     case $1 in
-        packages) echo "Ubuntu packages, plus gh, 1Password CLI, cloudflared, Docker, tea, reoclo and Tailscale" ;;
+        packages) echo "Ubuntu packages, plus gh, 1Password CLI, cloudflared, Docker, Neovim, fzf, tree-sitter, tea, reoclo and Tailscale" ;;
         docker) echo "Rootless Docker with log rotation" ;;
         links) echo "Dotfile symlinks" ;;
         shell) echo "zsh as the login shell, with oh-my-zsh" ;;
@@ -113,6 +119,64 @@ add_repo() {
     info "added the $name apt repository"
 }
 
+# The version `$1 --version` prints ("NVIM v0.9.5", "0.44.1 (debian)"), or nothing when $1 is missing.
+tool_version() {
+    have "$1" || return 0
+    "$1" --version 2>/dev/null | sed -nE '1s/^[^0-9]*([0-9]+\.[0-9]+(\.[0-9]+)?).*/\1/p'
+}
+
+at_least() {
+    [[ $(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1) == "$2" ]]
+}
+
+# Ubuntu's own neovim and fzf are older than this repo needs (24.04 ships Neovim 0.9, whose API the plugins outgrew,
+# and fzf 0.44), and it has no tree-sitter CLI. Each comes from its own release unless one new enough is installed;
+# /usr/local/bin comes before /usr/bin, so an older apt copy left behind is never the one that runs.
+install_release_tools() {
+    local machine have tmp
+    machine=$(uname -m)
+    have=$(tool_version nvim)
+    if [[ -n $have ]] && at_least "$have" "$NVIM_MIN"; then
+        info "Neovim $have already installed"
+    elif $DRY_RUN; then
+        info "would install Neovim $NVIM_VERSION in /opt/nvim"
+    else
+        local nvim_arch=$machine
+        [[ $machine == aarch64 ]] && nvim_arch=arm64
+        tmp=$(mktemp -d)
+        curl -fsSL "https://github.com/neovim/neovim/releases/download/v$NVIM_VERSION/nvim-linux-$nvim_arch.tar.gz" | tar -xz -C "$tmp"
+        sudo rm -rf /opt/nvim
+        sudo mv "$tmp/nvim-linux-$nvim_arch" /opt/nvim
+        sudo ln -sfn /opt/nvim/bin/nvim /usr/local/bin/nvim
+        rm -rf "$tmp"
+        info "installed Neovim $NVIM_VERSION"
+    fi
+    have=$(tool_version fzf)
+    if [[ -n $have ]] && at_least "$have" "$FZF_MIN"; then
+        info "fzf $have already installed"
+    elif $DRY_RUN; then
+        info "would install fzf $FZF_VERSION in /usr/local/bin"
+    else
+        curl -fsSL "https://github.com/junegunn/fzf/releases/download/v$FZF_VERSION/fzf-$FZF_VERSION-linux_$(dpkg --print-architecture).tar.gz" |
+            sudo tar -xz -C /usr/local/bin fzf
+        info "installed fzf $FZF_VERSION"
+    fi
+    have=$(tool_version tree-sitter)
+    if [[ -n $have ]] && at_least "$have" "$TREE_SITTER_MIN"; then
+        info "tree-sitter $have already installed"
+    elif $DRY_RUN; then
+        info "would install tree-sitter $TREE_SITTER_VERSION in /usr/local/bin"
+    else
+        local ts_arch=x64
+        [[ $machine == aarch64 ]] && ts_arch=arm64
+        tmp=$(mktemp)
+        curl -fsSL "https://github.com/tree-sitter/tree-sitter/releases/download/v$TREE_SITTER_VERSION/tree-sitter-linux-$ts_arch.gz" | gunzip >"$tmp"
+        sudo install -m 755 "$tmp" /usr/local/bin/tree-sitter
+        rm -f "$tmp"
+        info "installed tree-sitter $TREE_SITTER_VERSION"
+    fi
+}
+
 step_packages() {
     local arch codename missing
     arch=$(dpkg --print-architecture)
@@ -137,6 +201,7 @@ step_packages() {
     mkdir -p "$HOME/.local/bin"
     # Ubuntu ships fd as fdfind.
     if ! have fd && [[ -x /usr/bin/fdfind ]]; then run ln -s /usr/bin/fdfind "$HOME/.local/bin/fd"; fi
+    install_release_tools
     if have tea; then
         info "tea already installed"
     else
