@@ -1,5 +1,5 @@
 // alfred: Alfred, the omo assistant, as a tab of the right column: the same conversation as the Alfred app on the
-// iPhone and the Mac (and Telegram while it still mirrors it), to read and answer from the desk. The board hub keeps
+// iPhone and the Mac, to read and answer from the desk. The board hub keeps
 // the conversation (one row per message, changed in place when the bridge edits, settles, reacts to or deletes it)
 // and serves it to paired devices on its app API (/v1). Text sent from here goes to Alfred as from any device, a
 // reply to a session's message reaches that session, and a button pressed here does what the same press in the app
@@ -84,9 +84,9 @@ async function call(conn, method, path, body) {
 const ENTITIES = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" };
 const decode = (text) => text.replace(/&(lt|gt|quot|#39|amp);/g, (e) => ENTITIES[e]);
 
-// Telegram's HTML as Markdown for TextView, whose HTML view drops <br> and gaps every <p>: bold, italic, struck
+// The messages' HTML as Markdown for TextView, whose HTML view drops <br> and gaps every <p>: bold, italic, struck
 // text, code, links and quotes carry over, and each line break stays a single one (a hard break). Text is escaped so
-// a stray * or _ in a message stays as written; Telegram-only tags (spoilers, underline) drop away.
+// a stray * or _ in a message stays as written; tags outside that subset (spoilers, underline) drop away.
 function markdownOf(html) {
   const buffers = [""], links = [];
   let pre = false, code = false;
@@ -546,7 +546,7 @@ export default class Alfred extends View {
     const problem = this.feed.problem;
     const [title, body, tone] = problem ? ["Can't reach Alfred", problem, t.blocked]
       : !this.feed.loaded ? ["Connecting", "Reading the chat from the omo board\u2026", t.working]
-      : ["No messages yet", "Write to Alfred below. Messages from the app and Telegram show here too.", t.muted];
+      : ["No messages yet", "Write to Alfred below. Messages from the Alfred app show here too.", t.muted];
     return v_flex().flex_1().items_center().justify_center().gap(8).px(24)
       .child(div().size(36).flex().items_center().justify_center()
         .when(this.hud, (el) => el.relative().children(frame(8, { bg: tint(tone, "14"), line: tint(tone, "99") })))
@@ -715,7 +715,7 @@ export default class Alfred extends View {
         .when(waiting > 0, (el) => el.child(h_flex().id("waiting").gap(6).items_center().tooltip(`${waiting} message${waiting === 1 ? "" : "s"} with buttons waiting on you`)
           .child(this.hud ? readout(t, waiting, { status: t.blocked, pulse: true }) : this.chip(t, `${waiting} waiting`, t.blocked))))
         .child(div().flex_1())
-        .child(h_flex().id("status").gap(6).items_center().tooltip(problem ?? "Messages here, in the Alfred app and on Telegram are the same conversation")
+        .child(h_flex().id("status").gap(6).items_center().tooltip(problem ?? "Messages here and in the Alfred app are the same conversation")
           .child(div().size(7).flex_none().rounded(this.hud ? 0 : 4).bg(status[1])
             .when(status[0] === "Working", (el) => el.loop("opacity", { from: 0.35, to: 1, period: PERIOD.quick })))
           .child(this.label(t, status[0], status[1]))))
