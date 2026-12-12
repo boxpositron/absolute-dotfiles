@@ -141,6 +141,8 @@ const REACTIONS = { "👍": "Seen", "👌": "Sent" };
 // Answered: a reaction on it (👍, answered in its session), a button used on it (the bridge leaves one saying what was
 // done), or your reply to it. An answered message counts neither as unread nor as waiting.
 const repliedTo = (msgs) => new Set(msgs.filter(mine).map((m) => m.reply_to).filter(Boolean));
+// What a message still asks to be answered with ({kind: "text" | "secret", placeholder}), until it is settled.
+const openInput = (m) => (m?.input && !m.settled && !m.deleted ? m.input : null);
 const answered = (m, replied) => Boolean(m.reaction) || Boolean(m.settled) || replied.has(m.id);
 
 // What one of Alfred's messages is, from the mark the bridge starts it with.
@@ -377,7 +379,7 @@ export default class Alfred extends View {
       if (sent && d.result?.ok === false) {
         this.outbox = this.outbox.filter((o) => o !== sent);
         this.say(`Not sent: ${d.result?.text ?? "the bridge refused it"}`, "blocked");
-        if (!this.input.value().trim()) this.input.set_value(sent.text);
+        if (!sent.secret && !this.input.value().trim()) this.input.set_value(sent.text);
       }
     }
     // A sent message leaves the outbox once the conversation has it.
@@ -394,11 +396,14 @@ export default class Alfred extends View {
     if (!text || this.sending) return;
     this.sending = true;
     const replyTo = this.replyTo;
+    // A secret answer (a sign-in code) is marked so the hub keeps only a stand-in, and this tab keeps none of it.
+    const secret = openInput(this.feed.byId.get(replyTo))?.kind === "secret";
     cx.spawn(async (cx) => {
       try {
-        const posted = await this.feed.post("/v1/messages", { text, ...(replyTo ? { reply_to: replyTo } : {}) });
-        this.outbox.push({ id: posted.id, inbound: posted.inbound, text, replyTo });
+        const posted = await this.feed.post("/v1/messages", { text, ...(replyTo ? { reply_to: replyTo } : {}), ...(secret ? { secret: true } : {}) });
+        this.outbox.push({ id: posted.id, inbound: posted.inbound, text: secret ? "\u{1f512} Sent securely" : text, replyTo, secret });
         this.input.set_value("");
+        this.input.set_masked(false);
         this.replyTo = null;
         this.stick = true;
       } catch (e) {
@@ -429,6 +434,7 @@ export default class Alfred extends View {
 
   reply(cx, m) {
     this.replyTo = m.id;
+    this.input.set_masked(openInput(m)?.kind === "secret");
     this.input.focus();
     cx.notify();
   }
@@ -468,6 +474,8 @@ export default class Alfred extends View {
     for (const a of m.actions ?? []) rows.set(a.row ?? 0, [...(rows.get(a.row ?? 0) ?? []), a]);
     return v_flex().gap(4)
       .when(Boolean(m.settled), (el) => el.child(h_flex().gap(4).child(this.button(t, `settled-${m.id}`, m.settled.label, { settled: true }))))
+      .when(Boolean(openInput(m)), (el) => el.child(h_flex().gap(4).child(
+        this.button(t, `answer-${m.id}`, openInput(m)?.kind === "secret" ? "Answer securely" : "Answer", { tone }).on_click((_e, cx) => this.reply(cx, m)))))
       .children([...rows.entries()].sort((x, y) => x[0] - y[0]).map(([r, row]) => h_flex().gap(4).flex_wrap().children(row.map((a, i) => {
         const id = `b-${m.id}-${r}-${i}`;
         if (a.url) return this.button(t, id, `${a.label} \u2197`, { tone: t.muted }).on_click((_e, cx) => this.press(cx, m, a));
@@ -511,7 +519,7 @@ export default class Alfred extends View {
         .children(m.attachments.map((a) => this.chip(t, mediaLabel(a), t.muted)))))
       .when(!m.deleted && Boolean(m.html), (el) => el.child(div().relative().min_w(0).text_size(TEXT.body).line_height(1.45).text_color(t.foreground)
         .child(TextView.markdown(`m-${m.id}`, this.markdown(m)).selectable(true))))
-      .when(!m.deleted && ((m.actions?.length ?? 0) > 0 || Boolean(m.settled)), (el) => el.child(div().relative().child(this.buttons(t, m, tone))));
+      .when(!m.deleted && ((m.actions?.length ?? 0) > 0 || Boolean(m.settled) || Boolean(openInput(m))), (el) => el.child(div().relative().child(this.buttons(t, m, tone))));
     return h_flex().id(`msg-${m.id}`).w_full().when(own, (el) => el.pl(28).justify_end()).when(!own, (el) => el.pr(12))
       .child(body.when(own, (el) => el.max_w_full()).when(!own, (el) => el.flex_1()));
   }
@@ -649,6 +657,7 @@ export default class Alfred extends View {
 
   composer(t) {
     const quoted = this.replyTo ? this.feed.byId.get(this.replyTo) : null;
+    const asks = openInput(quoted);
     const notice = this.notice && Date.now() - this.notice.at < NOTICE_MS ? this.notice : null;
     const noticeTone = notice ? t[notice.tone] ?? t.muted : null;
     return v_flex().flex_none().px(8).pt(6).pb(8).gap(6).border_t(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
@@ -661,10 +670,10 @@ export default class Alfred extends View {
       .when(Boolean(quoted), (el) => el.child(h_flex().relative().px(10).py(6).gap(8).items_center()
         .when(this.hud, (el) => el.children(frame(5, { bg: tint(t.accent, "0d"), line: tint(t.accent, "66") })))
         .when(!this.hud, (el) => el.rounded(6).border_1().border_color(tint(t.accent, "66")))
-        .child(this.label(t, quoted.thread ? `To ${quoted.thread.machine}${quoted.thread.project ? ` \u00b7 ${quoted.thread.project}` : ""}` : "Replying", t.accent).relative())
-        .child(div().relative().min_w(0).flex_1().truncate().text_size(TEXT.small).text_color(t.muted).child(snippet(quoted)))
+        .child(this.label(t, asks?.kind === "secret" ? "Secret answer" : quoted.thread ? `To ${quoted.thread.machine}${quoted.thread.project ? ` \u00b7 ${quoted.thread.project}` : ""}` : asks ? "Answering" : "Replying", t.accent).relative())
+        .child(div().relative().min_w(0).flex_1().truncate().text_size(TEXT.small).text_color(t.muted).child(asks?.placeholder ?? snippet(quoted)))
         .child(div().id("reply-cancel").relative().flex_none().px(4).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
-          .tooltip("Don't reply to it").on_click((_e, cx) => { this.replyTo = null; cx.notify(); })
+          .tooltip("Don't reply to it").on_click((_e, cx) => { this.replyTo = null; this.input.set_masked(false); cx.notify(); })
           .child("\u2715"))))
       .child(h_flex().h(HEIGHT.tool).pl(10).pr(6).gap(6).items_center()
         .when(this.hud, (el) => el.relative().children(frame(6, { bg: tint(t.accent, "0d"), line: tint(t.accent, "b3") })))
