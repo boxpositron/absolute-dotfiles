@@ -415,7 +415,7 @@ export default class Alfred extends View {
       exec("open", [a.url]).catch((e) => this.say(message(e), "blocked"));
       return;
     }
-    if (m.settled || m.deleted) return;
+    if (m.deleted) return;
     cx.spawn(async (cx) => {
       try {
         const { inbound } = await this.feed.post("/v1/actions", { message: m.id, action: a.id });
@@ -461,7 +461,7 @@ export default class Alfred extends View {
   }
 
   // A message's actions, row by row as the bridge lays them out. A press on its way spins; a settled message says what
-  // was done, and its other actions press no more (links still open).
+  // was done and keeps only the actions meant to outlive the answer (Open on Mac), which still press.
   buttons(t, m, tone) {
     const pressing = [...this.pressing.values()].filter((p) => p.id === m.id).map((p) => p.action);
     const rows = new Map();
@@ -471,7 +471,6 @@ export default class Alfred extends View {
       .children([...rows.entries()].sort((x, y) => x[0] - y[0]).map(([r, row]) => h_flex().gap(4).flex_wrap().children(row.map((a, i) => {
         const id = `b-${m.id}-${r}-${i}`;
         if (a.url) return this.button(t, id, `${a.label} \u2197`, { tone: t.muted }).on_click((_e, cx) => this.press(cx, m, a));
-        if (m.settled) return this.button(t, id, a.label, { settled: true });
         const busy = pressing.includes(a.id);
         return this.button(t, id, a.label, { tone: /^o:/.test(a.id) ? t.muted : tone, busy })
           .when(!busy, (el) => el.on_click((_e, cx) => this.press(cx, m, a)));
