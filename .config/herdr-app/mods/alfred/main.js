@@ -1,17 +1,17 @@
-// alfred: Alfred, the omo assistant you talk to on Telegram, as a tab of the right column: the same chat, to read and
-// answer from the desk. omo-assistant's bridge copies everything it does in the Telegram chat to the omo board hub
-// (/chat: one row per message, changed in place when the bridge edits it, reacts to it or deletes it), with David's
-// own messages, and runs what is sent from here (/desk) as if it came from Telegram: text goes into Telegram first as
-// a quiet "🖥" message and then to Alfred, a reply to an agent's message reaches that session, and a button pressed
-// here does what the same press on the phone would. The press's answer shows above the box.
+// alfred: Alfred, the omo assistant, as a tab of the right column: the same conversation as the Alfred app on the
+// iPhone and the Mac (and Telegram while it still mirrors it), to read and answer from the desk. The board hub keeps
+// the conversation (one row per message, changed in place when the bridge edits, settles, reacts to or deletes it)
+// and serves it to paired devices on its app API (/v1). Text sent from here goes to Alfred as from any device, a
+// reply to a session's message reaches that session, and a button pressed here does what the same press in the app
+// would. What the bridge answers to a press shows above the box.
 //
-// The hub is reached through this Mac's board tunnel (OMO_BOARD_URL in ~/.config/omo-board/env, else
-// 127.0.0.1:7700) with the desk's token, the dashboard's board token (BOARD_CONTROL_TOKEN in
-// ~/.config/agent-state/server.env). Each copy long-polls the hub on its own: the tab for the messages, and a hidden
-// copy beside the status bar (props {headless: true}) that publishes shared "alfred.chat" ({loaded, unread, waiting,
-// typing, problem}) for the chips and posts a toast for a new message from Alfred while the tab isn't showing.
-// Shared "alfred.read" is the newest of Alfred's messages seen in the tab. alfred.open (keys.json) shows the tab
-// and puts the keyboard in its box.
+// The tab is a paired device: ALFRED_URL and ALFRED_TOKEN in ~/.config/alfred/herdr.env, written by
+// `bun omo-board.ts pair herdr --redeem ~/.config/alfred/herdr.env` in omo-assistant. The hub answers only over the
+// tailnet. Each copy long-polls the hub on its own: the tab for the messages, and a hidden copy beside the status
+// bar (props {headless: true}) that publishes shared "alfred.chat" ({loaded, unread, waiting, typing, problem}) for
+// the chips and posts a toast for a new message from Alfred while the tab isn't showing. Shared "alfred.read" is the
+// newest message read (its pos): read in the tab here, or on another device through the hub's read marker.
+// alfred.open (keys.json) shows the tab and puts the keyboard in its box.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView, ScrollHandle } from "gpui-base";
 import { exec, home, theme, props, shared, setShared, settings, checking, readTextFile, nextCommand, notify, layout, run } from "herdr";
@@ -24,8 +24,6 @@ const OVERSCAN = 900, GAP = 8;
 // Seconds one read waits on the hub for news; a read not back by STALL is left behind.
 const WAIT = 25, STALL = 60000;
 const NOTICE_MS = 8000, DAY = 86400000;
-// The buttons that wait on David: a session's choices, a retro review, a Claude sign-in.
-const ANSWERABLE = /^(c|V|ca):/;
 
 const message = (e) => (e instanceof Error ? e.message : String(e));
 const solid = (c) => (typeof c === "string" && c.length === 9 ? c.slice(0, 7) : c);
@@ -51,14 +49,13 @@ function showTab() {
 
 const envValue = (text, key) => text?.match(new RegExp(`^(?:export\\s+)?${key}=(.*)$`, "m"))?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2") || null;
 
+const PAIR = "bun omo-board.ts pair herdr --redeem ~/.config/alfred/herdr.env (in omo-assistant)";
+
 async function connect() {
-  const [board, desk] = await Promise.all([
-    readTextFile(`${home()}/.config/omo-board/env`).catch(() => null),
-    readTextFile(`${home()}/.config/agent-state/server.env`).catch(() => null),
-  ]);
-  const token = envValue(desk, "BOARD_CONTROL_TOKEN");
-  if (!token) throw new Error("No desk token: BOARD_CONTROL_TOKEN (the dashboard's board token) is missing from ~/.config/agent-state/server.env.");
-  return { url: (envValue(board, "OMO_BOARD_URL") ?? "http://127.0.0.1:7700").replace(/\/+$/, ""), token };
+  const file = await readTextFile(`${home()}/.config/alfred/herdr.env`).catch(() => null);
+  const url = envValue(file, "ALFRED_URL"), token = envValue(file, "ALFRED_TOKEN");
+  if (!url || !token) throw new Error(`This tab isn't paired with Alfred yet. Pair it with: ${PAIR}`);
+  return { url: url.replace(/\/+$/, ""), token };
 }
 
 async function call(conn, method, path, body) {
@@ -70,7 +67,7 @@ async function call(conn, method, path, body) {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch (e) {
-    throw new Error(`Can't reach the board at ${conn.url} (its tunnel is com.omo-board.tunnel): ${message(e)}`);
+    throw new Error(`Can't reach Alfred at ${conn.url}. Is Tailscale on? ${message(e)}`);
   }
   const text = await res.text();
   let data = null;
@@ -78,8 +75,10 @@ async function call(conn, method, path, body) {
     data = text ? JSON.parse(text) : null;
   } catch {}
   if (res.ok) return data;
-  const why = data?.error ?? `HTTP ${res.status}`;
-  throw Object.assign(new Error(/^no route/.test(why) ? "The board hub has no desk yet: it needs the omo-board deploy with the chat copy." : why), { status: res.status });
+  const why = res.status === 401 ? `The hub no longer knows this tab (revoked or never paired). Pair it again with: ${PAIR}`
+    : res.status === 403 ? "The hub only answers your own tailnet login. Check that Tailscale on this Mac is signed in as you."
+    : data?.error ?? `HTTP ${res.status}`;
+  throw Object.assign(new Error(why), { status: res.status });
 }
 
 const ENTITIES = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" };
@@ -122,21 +121,27 @@ const oneLine = (text, max) => {
   const s = text.replace(/\s+/g, " ").trim();
   return s.length > max ? `${s.slice(0, max - 1)}\u2026` : s;
 };
-const MEDIA = { photo: "Photo", video: "Video", video_note: "Video note", voice: "Voice note", audio: "Audio", document: "File" };
-function mediaLabel(media) {
-  if (!media) return "";
-  const length = media.seconds ? ` \u00b7 ${Math.floor(media.seconds / 60)}:${String(media.seconds % 60).padStart(2, "0")}` : "";
-  return `${MEDIA[media.kind] ?? "File"}${media.name ? `: ${media.name}` : ""}${length}`;
+const MEDIA = { photo: "Photo", video: "Video", voice: "Voice note", audio: "Audio", file: "File" };
+function mediaLabel(attachment) {
+  if (!attachment) return "";
+  const seconds = Math.round(attachment.seconds ?? 0);
+  const length = seconds ? ` \u00b7 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : "";
+  return `${MEDIA[attachment.kind] ?? "File"}${attachment.name ? `: ${attachment.name}` : ""}${length}`;
 }
-const snippet = (m) => oneLine(plain(m.html) || mediaLabel(m.media), 160);
-const live = (m) => !m.deleted && Date.now() - m.at < DAY && (m.buttons ?? []).flat().some((b) => ANSWERABLE.test(b.callback_data ?? ""));
-const mine = (m) => m.from === "david" || m.from === "desk";
+const snippet = (m) => oneLine(plain(m.html) || mediaLabel(m.attachments?.[0]), 160);
+// A card that waits on you: the bridge marks it needs_you, and settling it anywhere clears it.
+const live = (m) => Boolean(m.needs_you) && !m.settled && !m.deleted;
+const mine = (m) => m.author === "david";
+// Alfred's own messages, sessions' and the system's; progress notes count as neither unread nor news.
+const fromAlfred = (m) => !mine(m) && m.kind !== "progress";
+const ORIGINS = { herdr: "Herdr", telegram: "Telegram" };
+const originLabel = (m) => ORIGINS[m.origin] ?? (String(m.origin ?? "").startsWith("app:") ? "App" : "Alfred");
 // The bridge's reactions drawn as words: 👍 on a session's question answered there, 👌 on your reply once it reached the session.
 const REACTIONS = { "👍": "Seen", "👌": "Sent" };
 // Answered: a reaction on it (👍, answered in its session), a button used on it (the bridge leaves one saying what was
 // done), or your reply to it. An answered message counts neither as unread nor as waiting.
 const repliedTo = (msgs) => new Set(msgs.filter(mine).map((m) => m.reply_to).filter(Boolean));
-const answered = (m, replied) => Boolean(m.reaction) || (m.buttons ?? []).flat().some((b) => b.callback_data === "done") || replied.has(m.mid);
+const answered = (m, replied) => Boolean(m.reaction) || Boolean(m.settled) || replied.has(m.id);
 
 // What one of Alfred's messages is, from the mark the bridge starts it with.
 function kindOf(t, m) {
@@ -165,14 +170,15 @@ function dayLabel(at) {
   return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 
-// The chat as the hub has it, kept current by long polls. Each copy has its own.
+// The conversation as the hub has it, kept current by long polls. Each copy has its own.
 class Feed {
   constructor() {
     this.conn = null;
     this.loaded = false;
     this.seq = 0;
-    this.byMid = new Map();
-    this.desk = [];
+    this.byId = new Map();
+    this.mine = [];
+    this.readPos = 0;
     this.typingUntil = 0;
     this.problem = null;
     this.failures = 0;
@@ -181,7 +187,7 @@ class Feed {
   }
 
   messages() {
-    return (this.sorted ??= [...this.byMid.values()].sort((a, b) => a.mid - b.mid));
+    return (this.sorted ??= [...this.byId.values()].sort((a, b) => a.pos - b.pos));
   }
 
   // Starts a read unless one is out (and not stalled), then the next as soon as it is back; after a failure the next
@@ -193,7 +199,7 @@ class Feed {
     cx.spawn(async (cx) => {
       try {
         this.conn ??= await connect();
-        const data = await call(this.conn, "GET", this.loaded ? `/chat?since=${this.seq}&wait=${WAIT}` : `/chat?limit=${PAGE}`);
+        const data = await call(this.conn, "GET", this.loaded ? `/v1/changes?since=${this.seq}&wait=${WAIT}` : `/v1/changes?since=0&limit=${PAGE}`);
         if (run !== this.run) return;
         this.apply(data);
         this.problem = null;
@@ -216,25 +222,31 @@ class Feed {
   }
 
   apply(data) {
-    // The hub's copy started over (head behind what was read): read it afresh.
     this.sorted = null;
-    if (this.loaded && data.head < this.seq) {
+    // The hub's conversation started over (what was read is ahead of it): read it afresh.
+    if (data.reset) {
       this.loaded = false;
       this.seq = 0;
-      this.byMid.clear();
+      this.byId.clear();
       return;
     }
-    for (const m of data.messages ?? []) this.byMid.set(m.mid, m);
-    if (this.byMid.size > KEEP) for (const mid of [...this.byMid.keys()].sort((a, b) => a - b).slice(0, this.byMid.size - KEEP)) this.byMid.delete(mid);
+    // Each changed message comes once, at its latest change.
+    for (const m of data.messages ?? []) {
+      const known = this.byId.get(m.id);
+      if (!known || known.seq <= m.seq) this.byId.set(m.id, m);
+    }
+    if (this.byId.size > KEEP) for (const m of this.messages().slice(0, this.byId.size - KEEP)) this.byId.delete(m.id);
+    this.sorted = null;
     this.seq = data.seq ?? this.seq;
-    this.desk = data.desk ?? [];
+    this.mine = data.mine ?? [];
+    this.readPos = Math.max(this.readPos, data.read_pos ?? 0);
     this.typingUntil = data.typing_ms > 0 ? Date.now() + data.typing_ms : 0;
     this.loaded = true;
   }
 
-  async send(body) {
+  async post(path, body) {
     this.conn ??= await connect();
-    return (await call(this.conn, "POST", "/desk", body)).id;
+    return call(this.conn, "POST", path, body);
   }
 }
 
@@ -271,12 +283,12 @@ export default class Alfred extends View {
     this.drawnAt = 0;
     this.pinned = true;
     this.replyTo = null;
-    // Sent from here and not yet in the chat: {id, text, replyTo}, until the bridge's echo of it arrives.
+    // Sent from here and not yet in the conversation: {id, inbound, text, replyTo}, until the change feed brings it.
     this.outbox = [];
-    // Presses on their way, by desk id: {mid, data}.
+    // Presses on their way, by inbound id: {id, action}.
     this.pressing = new Map();
     this.notice = null;
-    this.lastMid = 0;
+    this.lastPos = 0;
     this.focusSeen = shared("alfred.focus") ?? 0;
     if (checking()) return;
     // Herdr's tabs mod brings a space's panel back on return only for the panels listed here.
@@ -308,17 +320,22 @@ export default class Alfred extends View {
   // The chips' summary, and a toast for what Alfred sent while the tab wasn't showing.
   publish() {
     const msgs = this.feed.messages();
-    const newest = msgs.filter((m) => m.from === "alfred").at(-1)?.mid ?? 0;
+    const newest = msgs.filter(fromAlfred).at(-1)?.pos ?? 0;
     let read = shared("alfred.read");
     if (typeof read !== "number" && this.feed.loaded) {
       read = newest;
       setShared("alfred.read", newest);
     }
+    // Read on another device: the hub's read marker moved past what this Mac had read.
+    if (this.feed.readPos > (read ?? 0)) {
+      read = this.feed.readPos;
+      setShared("alfred.read", read);
+    }
     this.typing = Date.now() < this.feed.typingUntil;
     const replied = repliedTo(msgs);
     const next = {
       loaded: this.feed.loaded,
-      unread: msgs.filter((m) => m.from === "alfred" && !m.deleted && m.mid > (read ?? Infinity) && !answered(m, replied)).length,
+      unread: msgs.filter((m) => fromAlfred(m) && !m.deleted && m.pos > (read ?? Infinity) && !answered(m, replied)).length,
       waiting: msgs.filter((m) => live(m) && !answered(m, replied)).length,
       typing: this.typing,
       problem: this.feed.problem,
@@ -330,9 +347,9 @@ export default class Alfred extends View {
       this.toasted = newest;
       return;
     }
-    const fresh = msgs.filter((m) => m.from === "alfred" && !m.deleted && m.mid > this.toasted && m.mid > (read ?? 0));
+    const fresh = msgs.filter((m) => fromAlfred(m) && !m.deleted && m.pos > this.toasted && m.pos > (read ?? 0));
     if (fresh.length === 0) return;
-    this.toasted = fresh.at(-1).mid;
+    this.toasted = fresh.at(-1).pos;
     if (tabShown()) return;
     notify({
       title: fresh.length === 1 ? "Alfred" : `Alfred \u00b7 ${fresh.length} new`,
@@ -344,25 +361,27 @@ export default class Alfred extends View {
 
   changed(cx) {
     const msgs = this.feed.messages();
-    const last = msgs.at(-1)?.mid ?? 0;
-    if (last > this.lastMid) {
-      this.lastMid = last;
+    const last = msgs.at(-1)?.pos ?? 0;
+    if (last > this.lastPos) {
+      this.lastPos = last;
       this.stick = true;
     }
-    for (const d of this.feed.desk) {
+    // What the bridge made of this device's sends and presses, by inbound id.
+    for (const d of this.feed.mine) {
       if (d.state !== "done") continue;
       if (this.pressing.has(d.id)) {
         this.pressing.delete(d.id);
-        if (d.result?.text) this.say(d.result.text, d.result.ok ? "done" : "blocked");
+        if (d.result?.text) this.say(d.result.text, d.result.ok === false ? "blocked" : "done");
       }
-      const sent = this.outbox.find((o) => o.id === d.id);
-      if (!sent) continue;
-      if (!d.result?.ok) {
+      const sent = this.outbox.find((o) => o.inbound === d.id);
+      if (sent && d.result?.ok === false) {
         this.outbox = this.outbox.filter((o) => o !== sent);
         this.say(`Not sent: ${d.result?.text ?? "the bridge refused it"}`, "blocked");
         if (!this.input.value().trim()) this.input.set_value(sent.text);
-      } else if (this.feed.byMid.has(d.result.mid)) this.outbox = this.outbox.filter((o) => o !== sent);
+      }
     }
+    // A sent message leaves the outbox once the conversation has it.
+    this.outbox = this.outbox.filter((o) => !this.feed.byId.has(o.id));
     cx.notify();
   }
 
@@ -377,8 +396,8 @@ export default class Alfred extends View {
     const replyTo = this.replyTo;
     cx.spawn(async (cx) => {
       try {
-        const id = await this.feed.send({ text, ...(replyTo ? { reply_to: replyTo } : {}) });
-        this.outbox.push({ id, text, replyTo });
+        const posted = await this.feed.post("/v1/messages", { text, ...(replyTo ? { reply_to: replyTo } : {}) });
+        this.outbox.push({ id: posted.id, inbound: posted.inbound, text, replyTo });
         this.input.set_value("");
         this.replyTo = null;
         this.stick = true;
@@ -391,16 +410,16 @@ export default class Alfred extends View {
     cx.notify();
   }
 
-  press(cx, m, b) {
-    if (b.url) {
-      exec("open", [b.url]).catch((e) => this.say(message(e), "blocked"));
+  press(cx, m, a) {
+    if (a.url) {
+      exec("open", [a.url]).catch((e) => this.say(message(e), "blocked"));
       return;
     }
-    if (!b.callback_data || b.callback_data === "done") return;
+    if (m.settled || m.deleted) return;
     cx.spawn(async (cx) => {
       try {
-        const id = await this.feed.send({ press: { mid: m.mid, data: b.callback_data } });
-        this.pressing.set(id, { mid: m.mid, data: b.callback_data });
+        const { inbound } = await this.feed.post("/v1/actions", { message: m.id, action: a.id });
+        this.pressing.set(inbound, { id: m.id, action: a.id });
       } catch (e) {
         this.say(e.status === 409 ? "That was answered already." : message(e), "blocked");
       }
@@ -409,7 +428,7 @@ export default class Alfred extends View {
   }
 
   reply(cx, m) {
-    this.replyTo = m.mid;
+    this.replyTo = m.id;
     this.input.focus();
     cx.notify();
   }
@@ -441,35 +460,39 @@ export default class Alfred extends View {
       .child(div().text_size(TEXT.small).font_semibold().child(text));
   }
 
-  // A message's buttons, row by row as Telegram lays them out. A press on its way spins; a handled message's buttons
-  // say what was done and press no more.
+  // A message's actions, row by row as the bridge lays them out. A press on its way spins; a settled message says what
+  // was done, and its other actions press no more (links still open).
   buttons(t, m, tone) {
-    const pressing = [...this.pressing.values()].filter((p) => p.mid === m.mid).map((p) => p.data);
-    return v_flex().gap(4).children(m.buttons.map((row, r) => h_flex().gap(4).flex_wrap().children(row.map((b, i) => {
-      const id = `b-${m.mid}-${r}-${i}`;
-      if (b.url) return this.button(t, id, `${b.text} \u2197`, { tone: t.muted }).on_click((_e, cx) => this.press(cx, m, b));
-      if (b.callback_data === "done") return this.button(t, id, b.text, { settled: true });
-      const busy = pressing.includes(b.callback_data);
-      return this.button(t, id, b.text, { tone: /^o:/.test(b.callback_data ?? "") ? t.muted : tone, busy })
-        .when(!busy, (el) => el.on_click((_e, cx) => this.press(cx, m, b)));
-    }))));
+    const pressing = [...this.pressing.values()].filter((p) => p.id === m.id).map((p) => p.action);
+    const rows = new Map();
+    for (const a of m.actions ?? []) rows.set(a.row ?? 0, [...(rows.get(a.row ?? 0) ?? []), a]);
+    return v_flex().gap(4)
+      .when(Boolean(m.settled), (el) => el.child(h_flex().gap(4).child(this.button(t, `settled-${m.id}`, m.settled.label, { settled: true }))))
+      .children([...rows.entries()].sort((x, y) => x[0] - y[0]).map(([r, row]) => h_flex().gap(4).flex_wrap().children(row.map((a, i) => {
+        const id = `b-${m.id}-${r}-${i}`;
+        if (a.url) return this.button(t, id, `${a.label} \u2197`, { tone: t.muted }).on_click((_e, cx) => this.press(cx, m, a));
+        if (m.settled) return this.button(t, id, a.label, { settled: true });
+        const busy = pressing.includes(a.id);
+        return this.button(t, id, a.label, { tone: /^o:/.test(a.id) ? t.muted : tone, busy })
+          .when(!busy, (el) => el.on_click((_e, cx) => this.press(cx, m, a)));
+      }))));
   }
 
   bubble(t, m) {
     const own = mine(m);
     const kind = own ? null : kindOf(t, m);
     const tone = own ? t.accent : kind.tone;
-    const quoted = m.reply_to ? this.feed.byMid.get(m.reply_to) : null;
-    const who = own ? `You \u00b7 ${m.from === "desk" ? "Herdr" : "Telegram"}` : kind.label;
+    const quoted = m.reply_to ? this.feed.byId.get(m.reply_to) : null;
+    const who = own ? `You \u00b7 ${originLabel(m)}` : kind.label;
     const where = m.thread ? `${m.thread.machine}${m.thread.project ? ` \u00b7 ${m.thread.project}` : ""}` : null;
-    const replying = this.replyTo === m.mid;
+    const replying = this.replyTo === m.id;
     const meta = h_flex().gap(6).items_center()
       .child(this.label(t, who, tone))
       .when(Boolean(where), (el) => el.child(this.chip(t, where, tone)))
       .child(div().flex_1())
       .when(Boolean(m.reaction), (el) => el.child(this.chip(t, REACTIONS[m.reaction] ?? m.reaction, t.done)))
       .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(clock(m.at)))
-      .when(!own && !m.deleted, (el) => el.child(div().id(`reply-${m.mid}`).flex_none().px(4).text_size(TEXT.meta).cursor_pointer()
+      .when(!own && !m.deleted, (el) => el.child(div().id(`reply-${m.id}`).flex_none().px(4).text_size(TEXT.meta).cursor_pointer()
         .text_color(replying ? t.accent : m.thread ? t.muted : t.dim).hover((s) => s.text_color(t.accent))
         .tooltip(m.thread ? "Reply to this session" : "Reply to this message")
         .on_click((_e, cx) => this.reply(cx, m))
@@ -485,12 +508,12 @@ export default class Alfred extends View {
       .when(Boolean(quoted), (el) => el.child(h_flex().relative().gap(6).pl(8).border_l(2).border_color(tint(t.muted, "80"))
         .child(div().min_w(0).flex_1().truncate().text_size(TEXT.small).text_color(t.dim).child(snippet(quoted)))))
       .when(Boolean(m.deleted), (el) => el.child(div().relative().italic().text_size(TEXT.small).text_color(t.dim).child("Deleted")))
-      .when(!m.deleted && Boolean(m.media), (el) => el.child(h_flex().relative().gap(6).items_center()
-        .child(this.chip(t, mediaLabel(m.media), t.muted))))
+      .when(!m.deleted && (m.attachments?.length ?? 0) > 0, (el) => el.child(h_flex().relative().gap(6).flex_wrap().items_center()
+        .children(m.attachments.map((a) => this.chip(t, mediaLabel(a), t.muted)))))
       .when(!m.deleted && Boolean(m.html), (el) => el.child(div().relative().min_w(0).text_size(TEXT.body).line_height(1.45).text_color(t.foreground)
-        .child(TextView.markdown(`m-${m.mid}`, this.markdown(m)).selectable(true))))
-      .when(!m.deleted && (m.buttons?.length ?? 0) > 0, (el) => el.child(div().relative().child(this.buttons(t, m, tone))));
-    return h_flex().id(`msg-${m.mid}`).w_full().when(own, (el) => el.pl(28).justify_end()).when(!own, (el) => el.pr(12))
+        .child(TextView.markdown(`m-${m.id}`, this.markdown(m)).selectable(true))))
+      .when(!m.deleted && ((m.actions?.length ?? 0) > 0 || Boolean(m.settled)), (el) => el.child(div().relative().child(this.buttons(t, m, tone))));
+    return h_flex().id(`msg-${m.id}`).w_full().when(own, (el) => el.pl(28).justify_end()).when(!own, (el) => el.pr(12))
       .child(body.when(own, (el) => el.max_w_full()).when(!own, (el) => el.flex_1()));
   }
 
@@ -516,7 +539,7 @@ export default class Alfred extends View {
     const problem = this.feed.problem;
     const [title, body, tone] = problem ? ["Can't reach Alfred", problem, t.blocked]
       : !this.feed.loaded ? ["Connecting", "Reading the chat from the omo board\u2026", t.working]
-      : ["No messages yet", "Write to Alfred below. Messages from Telegram show here too.", t.muted];
+      : ["No messages yet", "Write to Alfred below. Messages from the app and Telegram show here too.", t.muted];
     return v_flex().flex_1().items_center().justify_center().gap(8).px(24)
       .child(div().size(36).flex().items_center().justify_center()
         .when(this.hud, (el) => el.relative().children(frame(8, { bg: tint(tone, "14"), line: tint(tone, "99") })))
@@ -535,10 +558,10 @@ export default class Alfred extends View {
 
   // A message's Markdown, converted from its HTML once rather than on every render.
   markdown(m) {
-    const done = this.md.get(m.mid);
+    const done = this.md.get(m.id);
     if (done?.html === m.html) return done.md;
     const md = markdownOf(m.html);
-    this.md.set(m.mid, { html: m.html, md });
+    this.md.set(m.id, { html: m.html, md });
     return md;
   }
 
@@ -551,12 +574,12 @@ export default class Alfred extends View {
       const label = dayLabel(m.at);
       if (label !== day) {
         day = label;
-        rows.push({ key: `day-${m.mid}`, draw: () => h_flex().gap(8).items_center().pt(6)
+        rows.push({ key: `day-${m.id}`, draw: () => h_flex().gap(8).items_center().pt(6)
           .child(div().flex_1().h(1).bg(this.hud ? tint(t.accent, "33") : t.border))
           .child(this.label(t, label, t.dim))
           .child(div().flex_1().h(1).bg(this.hud ? tint(t.accent, "33") : t.border)) });
       }
-      rows.push({ key: `msg-${m.mid}`, draw: () => this.bubble(t, m) });
+      rows.push({ key: `msg-${m.id}`, draw: () => this.bubble(t, m) });
     }
     for (const o of this.outbox) rows.push({ key: `out-${o.id}`, draw: () => this.pending(t, o) });
     if (Date.now() < this.feed.typingUntil) rows.push({ key: "typing", draw: () => this.typingRow(t) });
@@ -609,7 +632,7 @@ export default class Alfred extends View {
     if (this.heights.size > rows.length + 50) {
       const keys = new Set(rows.map((r) => r.key));
       for (const key of this.heights.keys()) if (!keys.has(key)) this.heights.delete(key);
-      for (const mid of this.md.keys()) if (!this.feed.byMid.has(mid)) this.md.delete(mid);
+      for (const id of this.md.keys()) if (!this.feed.byId.has(id)) this.md.delete(id);
     }
     return v_flex().id("alfred-list").flex_1().min_h(0).px(8).py(8).overflow_y_scrollbar().track_scroll(this.scroll)
       .on_scroll_wheel((_e, cx) => {
@@ -626,7 +649,7 @@ export default class Alfred extends View {
   }
 
   composer(t) {
-    const quoted = this.replyTo ? this.feed.byMid.get(this.replyTo) : null;
+    const quoted = this.replyTo ? this.feed.byId.get(this.replyTo) : null;
     const notice = this.notice && Date.now() - this.notice.at < NOTICE_MS ? this.notice : null;
     const noticeTone = notice ? t[notice.tone] ?? t.muted : null;
     return v_flex().flex_none().px(8).pt(6).pb(8).gap(6).border_t(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
@@ -663,14 +686,20 @@ export default class Alfred extends View {
       this.stick = true;
       this.input.focus();
     }
-    // Alfred's newest message counts as read once this tab shows it.
-    const newest = msgs.filter((m) => m.from === "alfred").at(-1)?.mid ?? 0;
-    if (newest > (shared("alfred.read") ?? 0) && tabShown()) setShared("alfred.read", newest);
+    // Alfred's newest message counts as read once this tab shows it, here and, through the hub, on every device.
+    const newest = msgs.filter(fromAlfred).at(-1)?.pos ?? 0;
+    if (newest > (shared("alfred.read") ?? 0) && tabShown()) {
+      setShared("alfred.read", newest);
+      if (newest > this.feed.readPos) {
+        this.feed.readPos = newest;
+        cx.spawn(async () => { await this.feed.post("/v1/read", { pos: newest }).catch(() => {}); });
+      }
+    }
     const s = shared("alfred.chat");
     const replied = repliedTo(msgs);
     const waiting = msgs.filter((m) => live(m) && !answered(m, replied)).length;
     const problem = this.feed.problem;
-    const status = problem ? ["Offline", t.blocked] : Date.now() < this.feed.typingUntil ? ["Working", t.working] : s?.loaded || this.feed.loaded ? ["Telegram", t.done] : ["Connecting", t.muted];
+    const status = problem ? ["Offline", t.blocked] : Date.now() < this.feed.typingUntil ? ["Working", t.working] : s?.loaded || this.feed.loaded ? ["Live", t.done] : ["Connecting", t.muted];
     return v_flex().id("alfred").track_focus(this.handle).size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden()
       .bg(t.background).border_1().border_color(this.hud ? tint(t.accent, "4d") : t.border).text_color(t.foreground).text_size(TEXT.body)
       .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
@@ -678,7 +707,7 @@ export default class Alfred extends View {
         .when(waiting > 0, (el) => el.child(h_flex().id("waiting").gap(6).items_center().tooltip(`${waiting} message${waiting === 1 ? "" : "s"} with buttons waiting on you`)
           .child(this.hud ? readout(t, waiting, { status: t.blocked, pulse: true }) : this.chip(t, `${waiting} waiting`, t.blocked))))
         .child(div().flex_1())
-        .child(h_flex().id("status").gap(6).items_center().tooltip(problem ?? "Messages here and on Telegram are the same chat")
+        .child(h_flex().id("status").gap(6).items_center().tooltip(problem ?? "Messages here, in the Alfred app and on Telegram are the same conversation")
           .child(div().size(7).flex_none().rounded(this.hud ? 0 : 4).bg(status[1])
             .when(status[0] === "Working", (el) => el.loop("opacity", { from: 0.35, to: 1, period: PERIOD.quick })))
           .child(this.label(t, status[0], status[1]))))
