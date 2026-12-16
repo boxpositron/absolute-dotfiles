@@ -6,7 +6,7 @@
 // take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, exec, home, readTextFile, writeTextFile, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { SpaceData, MARK, spaceColors } from "./spaces.js";
 import { INK, isHud, spinner, mono, display, fill, caps, readout, modalFrame, title as hudTitle, TEXT, MOTION, PERIOD, HEIGHT } from "./hud.js";
@@ -25,7 +25,8 @@ const tintOf = (s) => shared("tmux.tints")?.[s.machine ? `${s.machine}/${s.name}
 // A pane row is its session's colour lightened toward white, so it reads as a lighter band under the session's.
 const lighten = (hex, amount) =>
   `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - amount) + 255 * amount).toString(16).padStart(2, "0")).join("")}`;
-// The edge on the right of the pane Herdr shows.
+// The frame and wash of the row that stands for the pane Herdr shows. A coral session's rows are washed near this red,
+// but only the shown row is framed.
 const FOCUS_EDGE = "#ff3040";
 // The drag handles' neon: netrunner's cyan for spaces, as the tmux bar uses it, and a very bright yellow for computers,
 // both bright against every row's wash.
@@ -33,6 +34,8 @@ const GRIP = "#00f0ff";
 const MACHINE_GRIP = "#ffff00";
 // On the rail the list keeps a lane of its own at its right edge for its scrollbar, so the bar never covers a card.
 const RAIL_LANE = 8;
+// The expanded list keeps one too, or the bar covers the right side of the shown row's frame.
+const LIST_LANE = 12;
 // How fast a rail dot pulses (ms), by its agent's state; the others hold still.
 const RAIL_PULSE = { working: PERIOD.quick, background: PERIOD.slow, input: PERIOD.pulse, error: PERIOD.pulse };
 
@@ -214,6 +217,7 @@ export default class Agents extends View {
     // Which window each tmux client shows (loadTabs): every 3 s, and at once when a client comes or goes.
     this.loadTabs(cx);
     cx.timer.every(3000, (cx) => this.loadTabs(cx));
+    this.scroll = ScrollHandle.new();
     this.drag = null;
     this.blocks = new Map();
     this.motion = null;
@@ -574,8 +578,8 @@ export default class Agents extends View {
   }
 
   // A leaf of the tree: a tab, or a pane running omo. `x`: { id, label, msg, state, since, resumeAt, machine }; `on`:
-  // the one Herdr shows, marked by an edge; `tint`: the colour of the row it hangs from, of which it gets a lighter
-  // wash; `depth` 1: a pane under a tab.
+  // the one Herdr shows, its name bright and bold (the list frames it); `tint`: the colour of the row it hangs from, of
+  // which it gets a lighter wash; `depth` 1: a pane under a tab.
   leafRow(t, x, last, now, on, tint, click, depth = 0) {
     const wash = tint && lighten(tint, 0.35);
     const remote = Boolean(x.machine);
@@ -596,18 +600,16 @@ export default class Agents extends View {
       .items_center()
       .text_size(TEXT.body)
       .when(remote && !tint, (el) => el.bg(REMOTE_ROW))
-      .when(Boolean(wash), (el) => el.bg(wash + (on ? "40" : "24")))
-      .when(on && !wash, (el) => el.bg(remote ? REMOTE_SELECTED : t.selected))
+      .when(Boolean(wash), (el) => el.bg(wash + "24"))
       .cursor_pointer()
       .hover((el) => el.bg(wash ? wash + "40" : remote ? REMOTE_HOVER : t.hover))
       .on_click((_e, cx) => click(cx))
-      .when(on, (el) => el.child(div().absolute().right(0).top(0).bottom(0).w(3).bg(FOCUS_EDGE)))
-      // A short bar at the row's edge: this is waiting on you (pink) or failed (red).
-      .when(x.state === "input" || x.state === "error", (el) => el.child(div().absolute().left(3).top(6).w(2).h(16).rounded(this.sq(1)).bg(x.state === "error" ? t.ansi1 : t.accent)))
+      // A short bar at the row's edge, clear of the frame: this is waiting on you (pink) or failed (red).
+      .when(x.state === "input" || x.state === "error", (el) => el.child(div().absolute().left(on ? 7 : 3).top(6).w(2).h(16).rounded(this.sq(1)).bg(x.state === "error" ? t.ansi1 : t.accent)))
       .child(this.connector(t, last))
       .child(h_flex().flex_1().min_w(0).gap(6).items_center()
-        .child(div().min_w(0).flex_none().max_w(msg ? 130 : 220).truncate().text_color(quiet && !on ? t.muted : t.foreground)
-          .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.name)).child(x.label))
+        .child(div().min_w(0).flex_none().max_w(msg ? 130 : 220).truncate().text_color(on ? "#ffffff" : quiet ? t.muted : t.foreground)
+          .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.name)).when(on, (el) => el.font_weight(700)).child(x.label))
         .when(Boolean(msg), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${msg}`))))
       .when(Boolean(wake) && !goalWait, (el) => el.child(div().flex_none().ml(6).text_size(TEXT.meta).text_color(t.ansi5).when(this.hud, (e) => e.font_family(mono())).child(countdown(x.resumeAt - now))))
       .when(!(wake && !goalWait) && Boolean(x.since), (el) => el.child(div().flex_none().ml(6).text_size(TEXT.meta).text_color(t.dim).when(this.hud, (e) => e.font_family(mono())).child(duration(now - x.since))))
@@ -803,10 +805,10 @@ export default class Agents extends View {
 
   // A tab under its space: its name (in tab mode the window's work), the state and message of the omo pane in it that
   // most needs you, else Herdr's state for the agent in it. A click goes to it.
-  tabRow(t, r, x, last, now) {
+  tabRow(t, r, x, last, now, on) {
     const p = x.top;
     const leaf = { id: `tb-${x.ctx.id}`, label: x.label, msg: p?.msg ?? "", state: x.state, since: p?.since ?? null, resumeAt: p?.resumeAt ?? null, machine: x.machine };
-    return this.leafRow(t, leaf, last, now, r.w.active && x.ctx.active, r.color, () => run("tab.select", { id: x.ctx.id }));
+    return this.leafRow(t, leaf, last, now, on, r.color, () => run("tab.select", { id: x.ctx.id }));
   }
 
   // On the rail: a space as a segment of its own, a card washed and edged in its colour (another machine's in yellow),
@@ -1224,6 +1226,15 @@ export default class Agents extends View {
     };
     let machineKeys = [...found].sort((a, b) => placed(a) - placed(b) || found.indexOf(a) - found.indexOf(b));
     if (held?.level === "machine") machineKeys = standIn(machineKeys, (m) => m);
+    // A tmux client not in tab mode lists its session's omo panes under its tab, as does a window running more than one.
+    const kidsOf = (x) => (x.m && (!x.m.tabbed || x.omo.length > 1) ? x.omo : []);
+    // The one row that stands for the pane Herdr shows: its own or its tab's, or its space's or machine's while that
+    // is folded.
+    const here = spaceRows.find((r) => r.w.active);
+    const hereTab = here?.tabs.find((x) => x.ctx.active);
+    const herePane = hereTab && kidsOf(hereTab).find((p) => p.pane === shownPane);
+    const hereLeaf = !hereTab ? here?.key : herePane ? `tp-${hereTab.ctx.id}-${herePane.pane}` : `tb-${hereTab.ctx.id}`;
+    const hereRow = here && ([`srv:${here.machine}`, here.key].find((key) => this.folded.has(key)) ?? hereLeaf);
     const treeItems = [];
     const tintOrder = [];
     let ghostRows = null;
@@ -1250,15 +1261,16 @@ export default class Agents extends View {
         const rows = [{ key: r.key, draw: (ghost) => this.spaceRow(t, r, ghost) }];
         if (!this.folded.has(r.key)) {
           r.tabs.forEach((x, i) => {
-            rows.push({ key: `tb-${x.ctx.id}`, draw: () => this.tabRow(t, r, x, i === r.tabs.length - 1 && !r.loose.length, now) });
-            // A tmux client not in tab mode lists its session's omo panes under its tab, as does a window running
-            // more than one.
-            const kids = x.m && (!x.m.tabbed || x.omo.length > 1) ? x.omo : [];
-            kids.forEach((p, j) => rows.push({ key: `tp-${x.ctx.id}-${p.pane}`,
-              draw: () => this.paneRow(t, p, j === kids.length - 1, now, p.pane === shownPane, r.color, 1) }));
+            const tab = `tb-${x.ctx.id}`;
+            rows.push({ key: tab, draw: () => this.tabRow(t, r, x, i === r.tabs.length - 1 && !r.loose.length, now, tab === hereRow) });
+            const kids = kidsOf(x);
+            kids.forEach((p, j) => {
+              const key = `tp-${x.ctx.id}-${p.pane}`;
+              rows.push({ key, draw: () => this.paneRow(t, p, j === kids.length - 1, now, key === hereRow, r.color, 1) });
+            });
           });
           r.loose.forEach((p, i) => rows.push({ key: `tp-${p.pane}`,
-            draw: () => this.paneRow(t, p, i === r.loose.length - 1, now, p.pane === shownPane, r.color) }));
+            draw: () => this.paneRow(t, p, i === r.loose.length - 1, now, false, r.color) }));
         }
         const h = rows.length * ROW_H;
         blocks.push({ name: r.w.id, y: rowY, h, rows: rows.map((x) => x.key), hs: rows.map(() => ROW_H) });
@@ -1280,7 +1292,7 @@ export default class Agents extends View {
       if (!open) return;
       for (const s of hidden) {
         add(s.key, ROW_H, () => this.sessionRow(t, s));
-        if (!this.folded.has(s.key)) s.panes.forEach((p, i) => add(`tp-${p.pane}`, ROW_H, () => this.paneRow(t, p, i === s.panes.length - 1, now, p.pane === shownPane, tintOf(s))));
+        if (!this.folded.has(s.key)) s.panes.forEach((p, i) => add(`tp-${p.pane}`, ROW_H, () => this.paneRow(t, p, i === s.panes.length - 1, now, false, tintOf(s))));
       }
     };
     for (const m of machineKeys) {
@@ -1301,16 +1313,22 @@ export default class Agents extends View {
     if (!collapsed) this.plan(treeItems, cx);
     const motion = this.motion;
     // A row in its wrapper: drawn first where it was (or clear, coming in), then let go to slide home.
-    // The list's own background, so a row sliding over another hides it instead of mixing their text.
+    // The list's own background, so a row sliding over another hides it instead of mixing their text. The shown one
+    // gets a red wash under it and a red frame over it. Each slides inside a slot that is already where the row will be,
+    // since scroll_to_item measures the list's direct children.
     const tmuxRows = treeItems.map((x) => {
       const f = motion?.fly[x.key];
-      return div().id(`mv-${x.key}-${motion?.gen[x.key] ?? 0}`).flex_none().relative().bg(t.chrome)
+      const on = x.key === hereRow;
+      const cover = () => div().absolute().top(0).left(0).size_full();
+      return div().h(x.h).flex_none().child(div().id(`mv-${x.key}-${motion?.gen[x.key] ?? 0}`).relative().bg(t.chrome)
         .top(f?.top ?? 0).opacity(f?.fade ? 0 : 1).transition("top", SLIDE).transition("opacity", SLIDE)
-        .child(x.draw());
+        .when(on, (el) => el.child(cover().bg(FOCUS_EDGE + "4d")))
+        .child(x.draw())
+        .when(on, (el) => el.child(cover().border_1().border_l(3).border_r(3).border_color(FOCUS_EDGE))));
     });
     // The lifted copy: a full-width layer at the pointer's height, holding a raised card of the rows.
     const lifted = held && ghostRows
-      ? div().id("drag-ghost").absolute().left(0).top(held.top + held.dy).w_full().px(8)
+      ? div().id("drag-ghost").absolute().left(0).top(held.top + held.dy).w_full().pl(8).pr(LIST_LANE)
         .child(div().overflow_hidden().bg(t.popover).border_1().border_color(t.input).shadow_lg()
           .child(v_flex().children(ghostRows.map((r) => r.draw(true)))))
       : null;
@@ -1319,8 +1337,15 @@ export default class Agents extends View {
     const herdrRows = outside && this.folded.has("srv:herdr")
       ? []
       : groups.flatMap((g) => [header(g), ...(this.folded.has(g.id) ? [] : g.members.flatMap(withKids))]);
+    const rail = machineKeys.flatMap((m) => spaceRows.filter((r) => r.machine === m));
+    // The list scrolls to the shown row when the focus moves or the sidebar opens or folds, and keeps it in view while
+    // rows come and go around it, until you scroll or click: then it stays where you left it.
+    const hereSeen = `${collapsed} ${hereLeaf}`;
+    if (hereSeen !== this.hereSeen) { this.hereSeen = hereSeen; this.hereAt = -1; this.follow = true; }
+    const hereAt = collapsed ? rail.indexOf(here) : treeItems.findIndex((x) => x.key === hereRow);
+    if (this.follow && hereAt >= 0 && hereAt !== this.hereAt) { this.hereAt = hereAt; this.scroll.scroll_to_item(hereAt); }
     const rows = collapsed
-      ? [...machineKeys.flatMap((m) => spaceRows.filter((r) => r.machine === m)).map((r) => this.railSpace(t, r)), ...list.flatMap((a, i) => withKids(a, spaceRows.length + i))]
+      ? [...rail.map((r) => this.railSpace(t, r)), ...list.flatMap((a, i) => withKids(a, spaceRows.length + i))]
       : [
           ...tmuxRows,
           ...(outside ? [this.branch(t, { key: "srv:herdr", glyph: "terminal", label: "Not in tmux", color: null, count: list.length, needs: list.filter((a) => a.status === "blocked").length, top: null })] : []),
@@ -1331,6 +1356,8 @@ export default class Agents extends View {
     return v_flex()
       .size_full()
       .min_h(0)
+      // Heard here, not on the list: a scroll area takes the wheel for itself.
+      .on_scroll_wheel(() => { this.follow = false; })
       .bg(t.chrome)
       .border_t(1)
       .border_color(t.border)
@@ -1377,13 +1404,15 @@ export default class Agents extends View {
         ),
       )
       .when(Boolean(problem) && !collapsed, (el) => el.child(div().px(16).pb(4).text_size(TEXT.small).text_color(t.ansi1).child(problem)))
-      .child(v_flex().id("ag-list").relative().flex_1().min_h(0).pl(collapsed ? 0 : 8).pr(collapsed ? RAIL_LANE : 8).overflow_y_scrollbar().mode(collapsed ? "scrolling" : "always")
+      .child(v_flex().id("ag-list").relative().flex_1().min_h(0).pl(collapsed ? 0 : 8).pr(collapsed ? RAIL_LANE : LIST_LANE).overflow_y_scrollbar().track_scroll(this.scroll).mode(collapsed ? "scrolling" : "always")
         .when(Boolean(this.drag?.moved), (el) => el.cursor_grabbing())
         .on_mouse_move((e, cx) => this.dragMove(e, cx))
         // Every release ends a press, including one on a control inside a row (a fold chevron, a header's +) whose
         // click stops propagation: a list on_mouse_up never heard those, so the press stayed armed and the next move
         // dragged the row.
-        .on_window_mouse_up("left", (_e, cx) => this.dragEnd(cx))
+        .on_window_mouse_up("left", (_e, cx) => { this.follow = false; this.dragEnd(cx); })
+        // The sidebar's header grows as it folds, after the scroll to the shown row was worked out.
+        .on_size_change((_size, cx) => { if (this.follow && this.hereAt >= 0) { this.scroll.scroll_to_item(this.hereAt); cx.notify(); } })
         .on_hover((on, cx) => { if (!on) this.dragEnd(cx, false); })
         .children(rows)
         .when(Boolean(lifted) && !collapsed, (el) => el.child(lifted)));
