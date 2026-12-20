@@ -16,6 +16,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView, ScrollHandle } from "gpui-base";
 import { exec, home, theme, props, shared, setShared, settings, checking, readTextFile, nextCommand, notify, layout, run } from "herdr";
 import { INK, isHud, display, mono, frame, caps, readout, spinner, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
+import { Companions } from "./companions.js";
 
 // Messages read at the start, and kept.
 const PAGE = 200, KEEP = 400;
@@ -78,7 +79,7 @@ async function call(conn, method, path, body) {
   const why = res.status === 401 ? `The hub no longer knows this tab (revoked or never paired). Pair it again with: ${PAIR}`
     : res.status === 403 ? "The hub only answers your own tailnet login. Check that Tailscale on this Mac is signed in as you."
     : data?.error ?? `HTTP ${res.status}`;
-  throw Object.assign(new Error(why), { status: res.status });
+  throw Object.assign(new Error(why), { status: res.status, data });
 }
 
 const ENTITIES = { "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&amp;": "&" };
@@ -156,11 +157,13 @@ function kindOf(t, m) {
   return { label: "Alfred", tone: t.working };
 }
 
-const clock = (at) => {
-  const d = new Date(at);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-};
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// When something happened, as its date and time of day on this Mac's clock: "18 Dec 14:32". The date is always there,
+// so a time from a session that runs for days says which day it was.
+const stamp = (at) => {
+  const d = new Date(at);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
 function dayLabel(at) {
   const d = new Date(at), today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -246,9 +249,13 @@ class Feed {
     this.loaded = true;
   }
 
-  async post(path, body) {
+  async request(method, path, body) {
     this.conn ??= await connect();
-    return call(this.conn, "POST", path, body);
+    return call(this.conn, method, path, body);
+  }
+
+  post(path, body) {
+    return this.request("POST", path, body);
   }
 }
 
@@ -292,6 +299,12 @@ export default class Alfred extends View {
     this.notice = null;
     this.lastPos = 0;
     this.focusSeen = shared("alfred.focus") ?? 0;
+    // Chat or companions; the companions view shows only while the hub serves companions. Props {view: "companions"}
+    // open the tab on the list and {companion: <id>} on one companion, as a layout or a tab.new can ask.
+    const opening = props() ?? {};
+    this.view = opening.view === "companions" || opening.companion ? "companions" : "chat";
+    this.companions = new Companions((method, path, body) => this.feed.request(method, path, body), (text, tone) => this.say(text, tone));
+    this.companions.input.on("submit", (_e, cx) => this.companions.submit(cx));
     if (checking()) return;
     // Herdr's tabs mod brings a space's panel back on return only for the panels listed here.
     const panels = shared("workspace.panels") ?? ["files", "changes"];
@@ -299,6 +312,10 @@ export default class Alfred extends View {
     const done = (cx) => this.changed(cx);
     this.feed.poll(cx, done);
     cx.timer.every(STALL, (cx) => this.feed.poll(cx, done));
+    const companions = (cx) => this.companions.tick(cx, { tabShown: tabShown(), open: this.view === "companions" });
+    companions(cx);
+    if (opening.companion) this.companions.select(cx, opening.companion);
+    cx.timer.every(3000, companions);
     // Typing and a notice end on their own.
     cx.timer.every(1000, (cx) => {
       const typing = Date.now() < this.feed.typingUntil, notice = Boolean(this.notice && Date.now() - this.notice.at < NOTICE_MS);
@@ -319,7 +336,7 @@ export default class Alfred extends View {
     });
   }
 
-  // The chips' summary, and a toast for what Alfred sent while the tab wasn't showing.
+  // The chips' summary, and a toast for what Alfred sent while the tab wasn't showing, titled with when the newest was sent.
   publish() {
     const msgs = this.feed.messages();
     const newest = msgs.filter(fromAlfred).at(-1)?.pos ?? 0;
@@ -354,7 +371,7 @@ export default class Alfred extends View {
     this.toasted = fresh.at(-1).pos;
     if (tabShown()) return;
     notify({
-      title: fresh.length === 1 ? "Alfred" : `Alfred \u00b7 ${fresh.length} new`,
+      title: `${fresh.length === 1 ? "Alfred" : `Alfred \u00b7 ${fresh.length} new`} \u00b7 ${stamp(fresh.at(-1).at)}`,
       body: snippet(fresh.at(-1)),
       level: fresh.some(live) ? "warning" : "info",
       action: { name: "alfred.open" },
@@ -498,7 +515,7 @@ export default class Alfred extends View {
       .when(Boolean(where), (el) => el.child(this.chip(t, where, tone)))
       .child(div().flex_1())
       .when(Boolean(m.reaction), (el) => el.child(this.chip(t, REACTIONS[m.reaction] ?? m.reaction, t.done)))
-      .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(clock(m.at)))
+      .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(stamp(m.at)))
       .when(!own && !m.deleted, (el) => el.child(div().id(`reply-${m.id}`).flex_none().px(4).text_size(TEXT.meta).cursor_pointer()
         .text_color(replying ? t.accent : m.thread ? t.muted : t.dim).hover((s) => s.text_color(t.accent))
         .tooltip(m.thread ? "Reply to this session" : "Reply to this message")
@@ -655,18 +672,22 @@ export default class Alfred extends View {
     if (Math.abs(this.scroll.offset().y - this.drawnAt) > OVERSCAN / 3) cx.notify();
   }
 
+  noticeBar(t) {
+    const tone = t[this.notice.tone] ?? t.muted;
+    return h_flex().id("notice").relative().px(10).py(6).gap(8).items_center().cursor_pointer()
+      .when(this.hud, (el) => el.children(frame(5, { bg: tint(tone, "14"), line: tint(tone, "80") })))
+      .when(!this.hud, (el) => el.rounded(6).border_1().border_color(tint(tone, "80")).bg(tint(tone, "14")))
+      .tooltip("Click to dismiss")
+      .on_click((_e, cx) => { this.notice = null; cx.notify(); })
+      .child(div().relative().min_w(0).flex_1().text_size(TEXT.small).text_color(tone).child(this.notice.text));
+  }
+
   composer(t) {
     const quoted = this.replyTo ? this.feed.byId.get(this.replyTo) : null;
     const asks = openInput(quoted);
     const notice = this.notice && Date.now() - this.notice.at < NOTICE_MS ? this.notice : null;
-    const noticeTone = notice ? t[notice.tone] ?? t.muted : null;
     return v_flex().flex_none().px(8).pt(6).pb(8).gap(6).border_t(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
-      .when(Boolean(notice), (el) => el.child(h_flex().id("notice").relative().px(10).py(6).gap(8).items_center().cursor_pointer()
-        .when(this.hud, (el) => el.children(frame(5, { bg: tint(noticeTone, "14"), line: tint(noticeTone, "80") })))
-        .when(!this.hud, (el) => el.rounded(6).border_1().border_color(tint(noticeTone, "80")).bg(tint(noticeTone, "14")))
-        .tooltip("Click to dismiss")
-        .on_click((_e, cx) => { this.notice = null; cx.notify(); })
-        .child(div().relative().min_w(0).flex_1().text_size(TEXT.small).text_color(noticeTone).child(notice.text))))
+      .when(Boolean(notice), (el) => el.child(this.noticeBar(t)))
       .when(Boolean(quoted), (el) => el.child(h_flex().relative().px(10).py(6).gap(8).items_center()
         .when(this.hud, (el) => el.children(frame(5, { bg: tint(t.accent, "0d"), line: tint(t.accent, "66") })))
         .when(!this.hud, (el) => el.rounded(6).border_1().border_color(tint(t.accent, "66")))
@@ -708,6 +729,7 @@ export default class Alfred extends View {
     const waiting = msgs.filter((m) => live(m) && !answered(m, replied)).length;
     const problem = this.feed.problem;
     const status = problem ? ["Offline", t.blocked] : Date.now() < this.feed.typingUntil ? ["Working", t.working] : s?.loaded || this.feed.loaded ? ["Live", t.done] : ["Connecting", t.muted];
+    const companions = this.view === "companions" && this.companions.on === true;
     return v_flex().id("alfred").track_focus(this.handle).size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden()
       .bg(t.background).border_1().border_color(this.hud ? tint(t.accent, "4d") : t.border).text_color(t.foreground).text_size(TEXT.body)
       .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
@@ -715,6 +737,13 @@ export default class Alfred extends View {
         .when(waiting > 0, (el) => el.child(h_flex().id("waiting").gap(6).items_center().tooltip(`${waiting} message${waiting === 1 ? "" : "s"} with buttons waiting on you`)
           .child(this.hud ? readout(t, waiting, { status: t.blocked, pulse: true }) : this.chip(t, `${waiting} waiting`, t.blocked))))
         .child(div().flex_1())
+        .when(this.companions.on === true, (el) => el.child(this.button(t, "companions-toggle", `Companions ${this.companions.items.length}`, { tone: t.accent, on: companions })
+          .tooltip(companions ? "Back to the chat" : "The companions Alfred keeps for your sessions")
+          .on_click((_e, cx) => {
+            this.view = companions ? "chat" : "companions";
+            if (!companions) this.companions.tick(cx, { tabShown: true, open: true });
+            cx.notify();
+          })))
         .child(h_flex().id("status").gap(6).items_center().tooltip(problem ?? "Messages here and in the Alfred app are the same conversation")
           .child(div().size(7).flex_none().rounded(this.hud ? 0 : 4).bg(status[1])
             .when(status[0] === "Working", (el) => el.loop("opacity", { from: 0.35, to: 1, period: PERIOD.quick })))
@@ -723,7 +752,8 @@ export default class Alfred extends View {
         .when(this.hud, (el) => el.relative().children(frame(5, { bg: tint(t.blocked, "0f"), line: tint(t.blocked, "80") })))
         .when(!this.hud, (el) => el.rounded(6).border_1().border_color(tint(t.blocked, "80")))
         .child(div().relative().child(`Offline, showing what was read before: ${problem}`))))
-      .child(msgs.length > 0 || this.outbox.length > 0 ? this.list(t, msgs) : this.emptyState(t))
-      .child(this.composer(t));
+      .when(companions, (el) => el.child(this.companions.render(t, this, cx)))
+      .when(!companions, (el) => el.child(msgs.length > 0 || this.outbox.length > 0 ? this.list(t, msgs) : this.emptyState(t))
+        .child(this.composer(t)));
   }
 }
