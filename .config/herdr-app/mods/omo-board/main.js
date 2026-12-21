@@ -74,6 +74,13 @@ function ago(ms) {
   return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// When something happened, as its date and time of day on this Mac's clock: "18 Dec 14:32".
+function stamp(ms) {
+  const d = new Date(ms);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 let keysBound = false;
 
 const mono = () => settings().font_family ?? "JetBrains Mono";
@@ -284,7 +291,7 @@ export default class Board extends View {
     const key = `${s.machine}/${s.sid}`;
     if (this.working.has(key)) return;
     if (!this.localMachine) {
-      notify({ title: "Move unavailable", body: "Couldn't identify this computer in agent-state. Refresh the Board and try again.", level: "error" });
+      notify({ title: `Move unavailable \u00b7 ${stamp(Date.now())}`, body: "Couldn't identify this computer in agent-state. Refresh the Board and try again.", level: "error" });
       return;
     }
     this.working.add(key);
@@ -297,7 +304,7 @@ export default class Board extends View {
         { ...(remote ? { on: s.machine } : {}), timeout: 600000 })
         .catch((e) => ({ code: -1, stderr: String(e?.message ?? e) }));
       this.working.delete(key);
-      if (r.code !== 0) notify({ title: "Move failed", body: r.stderr.trim() || `omo-sessions move failed (${r.code})`, level: "error" });
+      if (r.code !== 0) notify({ title: `Move failed \u00b7 ${stamp(Date.now())}`, body: r.stderr.trim() || `omo-sessions move failed (${r.code})`, level: "error" });
       this.refresh(cx);
       cx.notify();
     });

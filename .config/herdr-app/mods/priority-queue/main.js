@@ -19,7 +19,7 @@
 //     (snoozed, or the next date of a repeating one) is a new card.
 // Questions, failures and blocks come first, then finished turns, each the longest waiting first, as
 // `omo-status next` goes. A card names its tmux session with the session's colour (tmux-session-tint), and when it
-// joined the queue: a time of day, then how long ago. A card with a question open counts down to when omo stops waiting
+// joined the queue: a date and time of day, then how long ago. A card with a question open counts down to when omo stops waiting
 // (agent-state's deadlineAt: the agent then goes on without your answer, or, for a required question, leaves what it gates
 // undone and stops), and one whose session has a wake-up scheduled counts down to that (resumeAt), as a bar burning down.
 // Text is Markdown, and Mermaid fences are drawn by herdr-render into the preview's cache. Go to, or a
@@ -110,10 +110,11 @@ const pad = (n) => String(n).padStart(2, "0");
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-// A time of day on the 24-hour clock, with the date in front when it isn't today: "14:32", "27 Nov 14:32".
-function stamp(ms, now) {
+// A date and time of day on the 24-hour clock: "27 Nov 14:32". The date is always there, today's too, so a card from a
+// session that runs for days says which day, whenever it is drawn.
+function stamp(ms) {
   const d = new Date(ms);
-  return d.toDateString() === new Date(now).toDateString() ? hm(d) : `${d.getDate()} ${MONTHS[d.getMonth()]} ${hm(d)}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${hm(d)}`;
 }
 // The whole of it, for tooltips: "Fri 28 Nov, 14:32:05".
 function fullStamp(ms) {
@@ -909,7 +910,7 @@ export default class PriorityQueue extends View {
       } else if (r.code !== 0) {
         const message = r.stderr.trim() || `omo-sessions ${args[0]} failed (${r.code})`;
         this.status.set(it.key, message);
-        notify({ title: `${doing} failed`, body: message, level: "error" });
+        notify({ title: `${doing} failed \u00b7 ${stamp(Date.now())}`, body: message, level: "error" });
       }
       cx.notify();
     });
@@ -1003,11 +1004,11 @@ export default class PriorityQueue extends View {
         .child(this.inside(t, it, now, title, where, sent)));
   }
 
-  // When the card joined the queue, as a time of day (with the date when it isn't today), then how long ago.
+  // When the card joined the queue, as a date and time of day, then how long ago.
   queuedAt(t, it, now) {
     return h_flex().id(`at-${it.key}`).flex_none().gap(4).items_center().font_family(mono()).text_size(TEXT.meta)
       .tooltip(`${it.kind === "reminder" ? "Due" : "Queued"} ${fullStamp(it.since)}`)
-      .child(div().text_color(t.muted).child(stamp(it.since, now)))
+      .child(div().text_color(t.muted).child(stamp(it.since)))
       .child(div().text_color(t.dim).child(`\u00b7 ${ago(now - it.since)}`));
   }
 
@@ -1035,7 +1036,7 @@ export default class PriorityQueue extends View {
           .when(left > 0 && left <= 60000, (el) => el.loop("opacity", { from: 0.35, to: 1, period: PERIOD.quick }))
           .child(clock(left)))
         .child(div().flex_1())
-        .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(`at ${stamp(c.to, now)}`)))
+        .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(`at ${stamp(c.to)}`)))
       .child(this.hud
         ? h_flex().h(6).gap(2).children(Array.from({ length: CELLS }, (_, i) => div().flex_1().h_full().bg(i < lit ? tone : tone + "1f")
           .when(i === lit - 1, (el) => el.loop("opacity", { from: 0.4, to: 1, period: PERIOD.quick }))))

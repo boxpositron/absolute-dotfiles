@@ -156,11 +156,13 @@ function kindOf(t, m) {
   return { label: "Alfred", tone: t.working };
 }
 
-const clock = (at) => {
-  const d = new Date(at);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-};
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// When something happened, as its date and time of day on this Mac's clock: "18 Dec 14:32". The date is always there,
+// so a time from a session that runs for days says which day it was.
+const stamp = (at) => {
+  const d = new Date(at);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
 function dayLabel(at) {
   const d = new Date(at), today = new Date();
   today.setHours(0, 0, 0, 0);
@@ -319,7 +321,7 @@ export default class Alfred extends View {
     });
   }
 
-  // The chips' summary, and a toast for what Alfred sent while the tab wasn't showing.
+  // The chips' summary, and a toast for what Alfred sent while the tab wasn't showing, titled with when the newest was sent.
   publish() {
     const msgs = this.feed.messages();
     const newest = msgs.filter(fromAlfred).at(-1)?.pos ?? 0;
@@ -354,7 +356,7 @@ export default class Alfred extends View {
     this.toasted = fresh.at(-1).pos;
     if (tabShown()) return;
     notify({
-      title: fresh.length === 1 ? "Alfred" : `Alfred \u00b7 ${fresh.length} new`,
+      title: `${fresh.length === 1 ? "Alfred" : `Alfred \u00b7 ${fresh.length} new`} \u00b7 ${stamp(fresh.at(-1).at)}`,
       body: snippet(fresh.at(-1)),
       level: fresh.some(live) ? "warning" : "info",
       action: { name: "alfred.open" },
@@ -498,7 +500,7 @@ export default class Alfred extends View {
       .when(Boolean(where), (el) => el.child(this.chip(t, where, tone)))
       .child(div().flex_1())
       .when(Boolean(m.reaction), (el) => el.child(this.chip(t, REACTIONS[m.reaction] ?? m.reaction, t.done)))
-      .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(clock(m.at)))
+      .child(div().flex_none().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(stamp(m.at)))
       .when(!own && !m.deleted, (el) => el.child(div().id(`reply-${m.id}`).flex_none().px(4).text_size(TEXT.meta).cursor_pointer()
         .text_color(replying ? t.accent : m.thread ? t.muted : t.dim).hover((s) => s.text_color(t.accent))
         .tooltip(m.thread ? "Reply to this session" : "Reply to this message")

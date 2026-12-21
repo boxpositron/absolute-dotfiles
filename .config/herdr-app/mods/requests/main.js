@@ -62,7 +62,10 @@ function ago(ms) {
   const h = Math.floor(m / 60);
   return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
 }
-const hm = (at) => { const d = new Date(at); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// When something happens, as its date and time of day on this Mac's clock: "18 Dec 14:32". The date is always there, so a
+// request or allowance that spans days says which day.
+const stamp = (at) => { const d = new Date(at); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const expiresAt = (r) => r.expires_at ?? r.at + EXPIRE_MS;
 const text = (r) => (r.kind === "task" ? r.prompt : r.command) ?? "";
 const KIND_WORDS = { run: "Command", attended: "Attended command", task: "Agent task" };
@@ -180,7 +183,7 @@ export default class Requests extends View {
           if (c === "open") showTab();
           const id = Number(c.match(/^full-(\d+)$/)?.[1]);
           const r = id ? (shared("requests.data")?.requests ?? []).find((x) => x.id === id) : null;
-          if (r) openFull(r).catch((e) => notify({ title: "Couldn't open the request", body: message(e), level: "error" }));
+          if (r) openFull(r).catch((e) => notify({ title: `Couldn't open the request \u00b7 ${stamp(Date.now())}`, body: message(e), level: "error" }));
         }
       });
       return;
@@ -251,7 +254,7 @@ export default class Requests extends View {
     if (!fresh.length) return;
     const r = fresh[0];
     notify({
-      title: fresh.length === 1 ? `${r.requester.machine} asks ${r.target}: ${titleOf(r)}` : `${fresh.length} new requests`,
+      title: `${stamp(r.at)} \u00b7 ${fresh.length === 1 ? `${r.requester.machine} asks ${r.target}: ${titleOf(r)}` : `${fresh.length} new requests`}`,
       body: r.description || text(r).split("\n")[0],
       level: "warning",
       action: { name: fresh.length === 1 ? `requests.full-${r.id}` : "requests.open" },
@@ -270,7 +273,7 @@ export default class Requests extends View {
         await work();
       } catch (e) {
         this.status.set(key, message(e));
-        notify({ title: `${doing} failed`, body: message(e), level: "error" });
+        notify({ title: `${doing} failed \u00b7 ${stamp(Date.now())}`, body: message(e), level: "error" });
       }
       this.working.delete(key);
       cx.notify();
@@ -346,7 +349,7 @@ export default class Requests extends View {
     let from, to, label, then, at;
     if (r.state === "pending") {
       from = r.at; to = expiresAt(r); label = to > now ? "Expires in" : "Expiring";
-      then = "Unapproved, it expires and the asking session is told."; at = `at ${hm(to)}`;
+      then = "Unapproved, it expires and the asking session is told."; at = `at ${stamp(to)}`;
     } else {
       from = r.settled_at ?? r.at; to = from + (r.timeout ?? 120) * 1000; label = r.state === "approved" ? "Approved" : "Running";
       then = r.state === "approved" ? `Waiting for ${r.target}'s relay to take it.` : `Stops at its limit of ${clock((r.timeout ?? 120) * 1000)} if still running.`;
@@ -521,7 +524,7 @@ export default class Requests extends View {
         .child(this.chip(t, kindLabel, t[kindTone] ?? t.muted))
         .child(div().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(`#${r.id}`))
         .child(div().flex_1())
-        .child(div().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).tooltip(new Date(r.at).toString()).child(`${hm(r.at)} \u00b7 ${ago(now - r.at)}`)))
+        .child(div().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).tooltip(new Date(r.at).toString()).child(`${stamp(r.at)} \u00b7 ${ago(now - r.at)}`)))
       .child(v_flex().relative().gap(2)
         .child(div().min_w(0).text_size(full ? 15 : 13).font_semibold().text_color(t.foreground).when(this.hud, (el) => el.font_family(display()).text_size(full ? 17.5 : 14.5)).child(titleOf(r)))
         .child(div().min_w(0).truncate().font_family(mono()).text_size(TEXT.meta).text_color(t.muted).child(`${who} \u2192 ${r.target}`))
@@ -534,14 +537,14 @@ export default class Requests extends View {
   }
 
   grantRow(t, g, now) {
-    const until = g.until ? `until ${hm(g.until)} (${clock(g.until - now)} left)` : "until its session ends";
+    const until = g.until ? `until ${stamp(g.until)} (${clock(g.until - now)} left)` : "until its session ends";
     const key = `g${g.id}`, busy = this.working.get(key);
     return h_flex().id(`grant-${g.id}`).relative().px(12).py(8).gap(8).items_center()
       .when(this.hud, (el) => el.children(frame(6, { bg: tint(t.done, "0d"), line: tint(t.done, "66") })))
       .when(!this.hud, (el) => el.rounded(8).border_1().border_color(tint(t.done, "66")).bg(t.surface))
       .child(v_flex().relative().min_w(0).flex_1().gap(2)
         .child(div().truncate().text_size(TEXT.body).text_color(t.foreground).child(`${g.machine} \u2192 ${g.target}: run requests go through ${until}`))
-        .child(div().truncate().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(`session ${g.sid.slice(0, 8)} \u00b7 allowed ${hm(g.at)}`)))
+        .child(div().truncate().font_family(mono()).text_size(TEXT.meta).text_color(t.dim).child(`session ${g.sid.slice(0, 8)} \u00b7 allowed ${stamp(g.at)}`)))
       .child(busy ? this.label(t, `${busy}\u2026`, t.working)
         : this.button(t, `revoke-${g.id}`, "Revoke", "End it: this session's run requests wait for you again",
           (cx) => this.act(key, "Revoking", () => settle("grants", g.id, "revoke", null), cx), { tone: t.ansi1, icon: "x" }));
