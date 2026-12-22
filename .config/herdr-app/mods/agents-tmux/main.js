@@ -10,7 +10,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, exec, home, readTextFile, writeTextFile, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { SpaceData, MARK, spaceColors } from "./spaces.js";
 import { INK, isHud, spinner, mono, display, fill, caps, readout, modalFrame, title as hudTitle, TEXT, MOTION, PERIOD, HEIGHT } from "./hud.js";
-import { sigil, NAMES } from "./sigils.js";
+import { sigil, NAMES, sessionSigil } from "./sigils.js";
 
 // Remote tmux (.tmux-server.conf) has a Cyberpunk yellow bar. Agents on another
 // machine get a faint wash of the same yellow, and yellow hover and selection, so
@@ -583,6 +583,8 @@ export default class Agents extends View {
   leafRow(t, x, last, now, on, tint, click, depth = 0) {
     const wash = tint && lighten(tint, 0.35);
     const remote = Boolean(x.machine);
+    // An omo pane's session avatar, pinned by Alfred's hub and the same in the Alfred apps.
+    const mark = x.pane ? shared("alfred.marks")?.[this.paneSids?.[x.pane]] : null;
     const quiet = !x.state || x.state === "idle";
     const wake = x.resumeAt && x.state !== "working";
     // A goal's wait reads as a sentence: "goal continues in 3:34 · waiting on CI".
@@ -607,6 +609,7 @@ export default class Agents extends View {
       // A short bar at the row's edge, clear of the frame: this is waiting on you (pink) or failed (red).
       .when(x.state === "input" || x.state === "error", (el) => el.child(div().absolute().left(on ? 7 : 3).top(6).w(2).h(16).rounded(this.sq(1)).bg(x.state === "error" ? t.ansi1 : t.accent)))
       .child(this.connector(t, last))
+      .when(Boolean(mark), (el) => el.child(div().mr(6).flex_none().child(sessionSigil(t, mark, 16))))
       .child(h_flex().flex_1().min_w(0).gap(6).items_center()
         .child(div().min_w(0).flex_none().max_w(msg ? 130 : 220).truncate().text_color(on ? "#ffffff" : quiet ? t.muted : t.foreground)
           .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.name)).when(on, (el) => el.font_weight(700)).child(x.label))
@@ -875,13 +878,13 @@ export default class Agents extends View {
     this.loadingTabs = true;
     const names = ["", ...this.spaceData.machines.filter((k) => k.state === "connected").map((k) => k.name)];
     const clientsF = `c${SEP}#{client_pid}${SEP}#{session_name}${SEP}#{window_id}${SEP}#{window_index}`;
-    const panesF = `p${SEP}#{pane_id}${SEP}#{window_id}`;
+    const panesF = `p${SEP}#{pane_id}${SEP}#{window_id}${SEP}#{@omo_transcript}`;
     cx.spawn(async (cx) => {
       const outs = await Promise.all(names.map((m) => (m
         ? exec("sh", ["-c", 'exec tmux -u list-clients -F "$1" \\; list-panes -a -F "$2"', "tmux", clientsF, panesF], { on: m, timeout: 5000 })
         : exec("/opt/homebrew/bin/tmux", ["-u", "list-clients", "-F", clientsF, ";", "list-panes", "-a", "-F", panesF], { timeout: 5000 }))
         .then((r) => (r.code === 0 ? r.stdout : ""), () => "")));
-      const map = {};
+      const map = {}, sids = {};
       const terms = terminals().filter(tmuxClient);
       names.forEach((m, i) => {
         const prefix = m ? `${m}/` : "";
@@ -889,7 +892,11 @@ export default class Agents extends View {
         for (const line of outs[i].split("\n")) {
           const f = line.split(SEP);
           if (f[0] === "c") clients.set(f[1], f.slice(2));
-          else if (f[0] === "p") windows.set(f[2], [...(windows.get(f[2]) ?? []), `${prefix}${f[1]}`]);
+          else if (f[0] === "p") {
+            windows.set(f[2], [...(windows.get(f[2]) ?? []), `${prefix}${f[1]}`]);
+            // omo names its transcript <time>_<session id>.jsonl: the pane's session, for its avatar.
+            if (f[3]) sids[`${prefix}${f[1]}`] = f[3].replace(/^.*_/, "").replace(/\.jsonl$/, "");
+          }
         }
         for (const term of terms) {
           if ((term.address.includes("/") ? term.address.split("/")[0] : "") !== m) continue;
@@ -901,6 +908,10 @@ export default class Agents extends View {
         }
       });
       this.loadingTabs = false;
+      if (JSON.stringify(this.paneSids ?? {}) !== JSON.stringify(sids)) {
+        this.paneSids = sids;
+        cx.notify();
+      }
       if (JSON.stringify(shared("tmux.tabs") ?? {}) !== JSON.stringify(map)) {
         setShared("tmux.tabs", map);
         cx.notify();

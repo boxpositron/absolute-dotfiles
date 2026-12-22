@@ -26,13 +26,27 @@ export const GLYPHS = {
 };
 export const NAMES = Object.keys(GLYPHS);
 
-export function sigil(t, name, tint, size, { on = false, state = null } = {}) {
+// A session's pinned color (session-marks.ts in omo-assistant; the Alfred apps draw the same): its tile, and the glyph ink
+// that reads on it.
+export const SESSION_COLORS = {
+  red: ["#e11d48", "#ffffff"], brown: ["#92400e", "#ffffff"], stone: ["#a8a29e", "#0b0d14"], yellow: ["#eab308", "#0b0d14"],
+  lime: ["#65a30d", "#0b0d14"], mint: ["#34d399", "#0b0d14"], teal: ["#0f766e", "#ffffff"], cyan: ["#22d3ee", "#0b0d14"],
+  blue: ["#0369a1", "#ffffff"], periwinkle: ["#818cf8", "#0b0d14"], violet: ["#7c3aed", "#ffffff"], pink: ["#f472b6", "#0b0d14"],
+};
+
+// A session's avatar, as Alfred shows it: its pinned sigil on a solid tile of its pinned color.
+export function sessionSigil(t, mark, size) {
+  const [tile, glyph] = SESSION_COLORS[mark.color] ?? SESSION_COLORS.stone;
+  return sigil(t, mark.sigil, tile, size, { on: true, ink: glyph });
+}
+
+export function sigil(t, name, tint, size, { on = false, state = null, ink: glyph = null } = {}) {
   const c = Math.round(size * 0.24), inner = size * 0.64, o = (size - inner) / 2, k = inner / 24;
   const at = (p) => p.map(([x, y]) => [o + x * k, o + y * k]);
   const shapes = GLYPHS[name] ?? GLYPHS.rune;
   const fills = shapes.filter((s) => s.f).map((s) => at(s.f));
   const lines = shapes.filter((s) => s.l);
-  const ink = on ? INK : tint;
+  const ink = glyph ?? (on ? INK : tint);
   const scan = state === "working" || state === "background";
   const alarm = state === "input" ? t.accent : state === "error" ? t.ansi1 : state === "blocked" ? t.blocked : null;
   return div().relative().size(size).flex_none().overflow_hidden()

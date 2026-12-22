@@ -25,6 +25,8 @@ const OVERSCAN = 900, GAP = 8;
 // Seconds one read waits on the hub for news; a read not back by STALL is left behind.
 const WAIT = 25, STALL = 60000;
 const NOTICE_MS = 8000, DAY = 86400000;
+// How often the sessions' avatars are read for the Agents panel.
+const MARKS_MS = 30000;
 
 const message = (e) => (e instanceof Error ? e.message : String(e));
 const solid = (c) => (typeof c === "string" && c.length === 9 ? c.slice(0, 7) : c);
@@ -195,6 +197,19 @@ class Feed {
     return (this.sorted ??= [...this.byId.values()].sort((a, b) => a.pos - b.pos));
   }
 
+  // Each live session's pinned avatar by session id ({ sigil, color }), shared as "alfred.marks" for the Agents panel to
+  // draw beside its panes. A failed read keeps the last ones.
+  refreshMarks(cx) {
+    cx.spawn(async () => {
+      try {
+        this.conn ??= await connect();
+        const { sessions } = await call(this.conn, "GET", "/v1/sessions");
+        const marks = Object.fromEntries((sessions ?? []).filter((s) => s.mark).map((s) => [s.sid, s.mark]));
+        if (JSON.stringify(shared("alfred.marks") ?? {}) !== JSON.stringify(marks)) setShared("alfred.marks", marks);
+      } catch { /* keeps the last marks */ }
+    });
+  }
+
   // Starts a read unless one is out (and not stalled), then the next as soon as it is back; after a failure the next
   // waits, longer each time. done(cx) follows every read.
   poll(cx, done) {
@@ -269,6 +284,8 @@ export default class Alfred extends View {
       const done = () => this.publish();
       this.feed.poll(cx, done);
       cx.timer.every(STALL, (cx) => this.feed.poll(cx, done));
+      this.feed.refreshMarks(cx);
+      cx.timer.every(MARKS_MS, (cx) => this.feed.refreshMarks(cx));
       cx.timer.every(2000, () => {
         if (this.typing && Date.now() > this.feed.typingUntil) this.publish();
       });
