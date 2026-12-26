@@ -78,11 +78,15 @@
       "quick": {
         "models": [
           {
-            "model": "zai/glm-5.3-flash",
+            "model": "anthropic-subscription/claude-sonnet-5-5",
             "reasoning": "low"
           },
           {
-            "model": "anthropic-subscription/claude-sonnet-5-5",
+            "model": "chatgpt-subscription/gpt-6-luna-fast",
+            "reasoning": "low"
+          },
+          {
+            "model": "zai/glm-5.3-flash",
             "reasoning": "low"
           }
         ]
