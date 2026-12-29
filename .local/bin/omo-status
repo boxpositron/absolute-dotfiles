@@ -1574,7 +1574,7 @@ case ${1:-} in
     # After a logout or reboot each Herdr tab that showed tmux is left with a shell: herdr-core gives a tab whose
     # program was the tmux client a fresh one, and a tab that ran it from its shell (`tma`) is back at that shell.
     # This puts each back on the tmux session it showed at the last save (herdr-tabs), once that session is back: it
-    # starts this Mac's tmux when none runs (omo-sessions boot; tmux-continuum then restores it) and waits up to
+    # starts this Mac's tmux when none runs (omo-sessions boot; tmux-boot-restore then restores it) and waits up to
     # 90 s. Only shells with nothing running in them, and only sessions no Herdr terminal shows yet. A tab qualifies
     # when this Mac's tmux has started again since that save; when it hasn't (Herdr alone restarted), only a fresh
     # shell from the last <max age> seconds (10 minutes) does, and then a space's first fresh shell with none in

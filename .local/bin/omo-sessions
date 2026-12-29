@@ -1169,7 +1169,7 @@ cmd_resurrect() {
   rmdir "$state/.resurrect"
 }
 
-# The launchd agent's job at login (`install`): starts the tmux server if none runs, so tmux-continuum restores the
+# The launchd agent's job at login (`install`): starts the tmux server if none runs, so tmux-boot-restore restores the
 # last save and tmux-resurrect's restore hook runs `resurrect`. tmux starts through the login shell, so its panes get
 # what a terminal's shell has, and in session "0", which tmux-resurrect drops once it has restored the others.
 # On Linux, a server's tmux has no plugins to restore panes, so the systemd unit `install` writes runs it with

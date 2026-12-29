@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Restores the last tmux-resurrect save when the tmux server has just started: the first tmux of a login after a
+# reboot, logout or crash. tmux-continuum's own restore gives up whenever another tmux process is running at that
+# moment, and at login one always is (Herdr's tabs start their tmux clients as the server comes up), so continuum's
+# restore is off and .tmux.conf runs this after the plugins load instead.
+#
+# It restores once per server (the @boot-restore option marks it), only in the server's first minute (a config
+# reload later does nothing), and only while none of the saved sessions exist (nothing is restored twice).
+# The restore runs resurrect's post-restore hook as usual, which reopens the omo sessions.
+
+set -u
+
+log="${TMUX_BOOT_RESTORE_LOG:-$HOME/.local/state/tmux-boot-restore.log}"
+logline() { mkdir -p "$(dirname "$log")"; printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$log"; }
+
+[[ -n $(tmux show -gqv @boot-restore) ]] && exit 0
+tmux set -g @boot-restore "$(date +%s)"
+
+started=$(tmux display -p '#{start_time}')
+(($(date +%s) - started < 60)) || exit 0
+
+dir=$(tmux show -gqv @resurrect-dir)
+dir=${dir:-$HOME/.tmux/resurrect}
+dir=${dir/#\~/$HOME}
+save="$dir/last"
+[[ -f $save ]] || { logline "no save at $save: nothing to restore"; exit 0; }
+
+saved=$(awk -F'\t' '$1 == "pane" { print $2 }' "$save" | sort -u)
+[[ -n $saved ]] || { logline "$save has no panes: nothing to restore"; exit 0; }
+present=$(tmux list-sessions -F '#{session_name}')
+if grep -qxF -f <(printf '%s\n' "$saved") <<<"$present"; then
+  logline "saved sessions already exist: not restoring"
+  exit 0
+fi
+
+restore=$(tmux show -gqv @resurrect-restore-script-path)
+restore=${restore:-$HOME/.tmux/plugins/tmux-resurrect/scripts/restore.sh}
+logline "restoring $(wc -l <<<"$saved" | tr -d ' ') sessions from $(readlink "$save" || echo "$save")"
+if "$restore"; then logline "restored"; else logline "restore exited $?"; fi
