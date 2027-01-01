@@ -96,6 +96,27 @@ if [[ -n "$pane" ]]; then
   # Written only when it changed: a tmux call that sets options can hold the server for 0.4 s.
   [[ -n "$transcript" && $transcript != "$(tmux show-option -pqv -t "$pane" @omo_transcript)" ]] &&
     tmux set-option -p -t "$pane" @omo_transcript "$transcript"
+  # Where the session came from, for Herdr's Agents tree, which lists such panes under Requests & relays rather than
+  # the tmux session they were started in: a request another machine sent here (the board relay starts it with
+  # OMO_BOARD_REQUEST), or a handoff or move from another session (omo-sessions starts it with OMO_HANDOFF_ID). A fresh
+  # start of a parked session is that session again, so it gets none.
+  if [[ $event == SessionStart ]]; then
+    origin=""
+    if [[ -n ${OMO_BOARD_REQUEST:-} ]]; then
+      origin="request $OMO_BOARD_REQUEST"
+    elif [[ -n ${OMO_HANDOFF_ID:-} ]]; then
+      record=$(grep -F "\"id\":\"$OMO_HANDOFF_ID\"" "${OMO_SESSIONS_DIR:-$HOME/.local/state/omo-sessions}/handoffs.jsonl" 2>/dev/null | tail -n 1)
+      from=$(jq -r '.from.machine // empty' <<<"$record" 2>/dev/null)
+      case $(jq -r '.to.mode // empty' <<<"$record" 2>/dev/null) in
+        work) origin="move $OMO_HANDOFF_ID $from" ;;
+        fresh) ;;
+        *) origin="handoff $OMO_HANDOFF_ID $from" ;;
+      esac
+    fi
+    origin=${origin% }
+    [[ -n $origin && $origin != "$(tmux show-option -pqv -t "$pane" @omo_origin)" ]] &&
+      tmux set-option -p -t "$pane" @omo_origin "$origin"
+  fi
   message=$("$HOME/.local/bin/omo-status" set "$pane" "$state" "$message")
   herdr=$(tmux display-message -p -t "$pane" '#{@omo_herdr}')
   # A session that starts omo gets its Herdr space (when Herdr runs), in the background.

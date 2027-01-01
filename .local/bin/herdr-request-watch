@@ -4,7 +4,8 @@
 // approve it), then shows it run on this Mac:
 //   run       the relay's live log, ~/.local/state/omo-board/requests/<id>/run.log, until run.exit appears;
 //   attended  its tmux window (session "requests", window req-<id>), attached so you can type in it (a sudo password);
-//   task      the omo session's tmux window (named req-<id>, in its project's session), attached.
+//   task      the omo session's tmux window (named req-<id>, in session "requests"; an older relay puts it in its
+//             project's session), attached.
 // A window is attached through a grouped session named <session>~77<id>: omo-status skips "~<digits>" sessions, as it
 // does Herdr's tab sessions, and the grouped session goes when this ends. A request that already ended shows its log or
 // the output the hub kept. It stays open at the end until q, Esc or Enter, since Herdr closes the view when it exits.

@@ -1,7 +1,9 @@
 // The sidebar's tree of spaces and agents. Per machine (this computer, then the others): Herdr's spaces in their order,
 // each with its git (spaces.js) and its tabs, and each tab with the state of the omo panes in the tmux window it shows
 // (shared "tmux.tabs", from tmux's clients, and the list the hidden omo-tmux copy publishes, shared "omo.list"); then,
-// folded, the omo sessions no space shows. Herdr sees a tmux client as one agent carrying its session's most urgent
+// folded, the omo sessions no tab shows. Above the machines, Requests & relays holds what another machine or session
+// started (a request's task, a handoff, a moved session) and the requests still open, apart from the tmux sessions they
+// happened to start in. Herdr sees a tmux client as one agent carrying its session's most urgent
 // state, so those terminals get no row of their own. Agents outside tmux follow in grouped or priority views; parents
 // take their most urgent sub-agent's place.
 
@@ -9,7 +11,7 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, exec, home, readTextFile, writeTextFile, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { SpaceData, MARK, spaceColors } from "./spaces.js";
-import { INK, isHud, spinner, mono, display, fill, caps, readout, modalFrame, title as hudTitle, TEXT, MOTION, PERIOD, HEIGHT } from "./hud.js";
+import { INK, isHud, isGlass, spinner, mono, display, fill, caps, readout, modalFrame, title as hudTitle, TEXT, MOTION, PERIOD, HEIGHT, INSET } from "./hud.js";
 import { sigil, NAMES, sessionSigil } from "./sigils.js";
 
 // Remote tmux (.tmux-server.conf) has a Cyberpunk yellow bar. Agents on another
@@ -116,7 +118,22 @@ const SLIDE = { duration: MOTION.state, easing: "ease-out" };
 const PANE_RANK = { error: 6, input: 5, done: 4, partial: 4, working: 3, background: 2, idle: 1 };
 // Window names tmux picks by itself say nothing about the work.
 const GENERIC = new Set(["bun", "node", "omo", "zsh", "bash", "fish", "sh", "mosh-client", "ssh"]);
+// Nor does the name omo-status gives a window once its omo quits, after tmux's numbering ("alfred-3:1").
+const generic = (name) => GENERIC.has(name) || /-\d+:\d+$/.test(name ?? "");
 const TMUX = /(^|\/)tmux$/;
+// Requests still open (shared "requests.data", from the Requests tab's mod): waiting for you, or approved and running.
+const OPEN_REQUEST = new Set(["pending", "approved", "running"]);
+
+// Where a pane came from, as omo-notify marks it (@omo_origin: "request <id>", "handoff <id> <machine>" or "move <id>
+// <machine>"), else as its window's name says, for panes started before that mark or on a machine without it: the board
+// relay names a request's window req-<id>, and a task handed to a new session starts in a window called handoff.
+function originOf(mark, windowName) {
+  const [kind, id = "", from = ""] = (mark ?? "").split(" ");
+  if (kind === "request" || kind === "handoff" || kind === "move") return { kind, id, from };
+  const req = /^req-(\d+)$/.exec(windowName ?? "");
+  if (req) return { kind: "request", id: req[1], from: "" };
+  return windowName === "handoff" ? { kind: "handoff", id: "", from: "" } : null;
+}
 
 // omo-status's note of when it last moved Herdr's focus itself (seconds): its list leaves such a move
 // alone, where it would take a plain change of tab for a visit and go to the session's most urgent pane.
@@ -139,6 +156,14 @@ function tmuxClient(term) {
   return i >= 0 && /^(a|at|attach|attach-session|new|new-session)$/.test(argv[i + 1] ?? "");
 }
 
+// A Herdr terminal started as a tmux client whose client has gone (its session ended or it detached), leaving the shell
+// it was started from.
+function clientGone(term) {
+  const argv = term?.argv ?? [];
+  const i = argv.findIndex((a) => TMUX.test(a));
+  return i >= 0 && /^(a|at|attach|attach-session)$/.test(argv[i + 1] ?? "") && Boolean(term.foreground?.argv?.[0]) && !tmuxClient(term);
+}
+
 function parsePanes(out) {
   const rows = [];
   for (const line of (out ?? "").split("\n")) {
@@ -146,7 +171,7 @@ function parsePanes(out) {
     if (!pane) continue;
     const machine = pane.includes("/") ? pane.split("/")[0] : "";
     rows.push({
-      pane, machine, state, window: win, msg: msg.join(SEP),
+      pane, machine, state, window: win, path, msg: msg.join(SEP),
       session: machine && session.startsWith(`${machine}/`) ? session.slice(machine.length + 1) : session,
       project: path.split("/").filter(Boolean).pop() ?? "~",
       since: Number(since) * 1000 || null,
@@ -223,6 +248,8 @@ export default class Agents extends View {
     this.motion = null;
     this.panesOut = null;
     this.tmuxPanes = [];
+    // Where each pane came from, when another machine or session started it (originOf), by pane ("[machine/]%3").
+    this.origins = {};
     this.showProblem = null;
     // Scheduled wake-ups count down every second.
     cx.timer.every(1000, (cx) => { if (this.tmuxPanes.some((p) => p.resumeAt)) cx.notify(); });
@@ -333,7 +360,7 @@ export default class Agents extends View {
 
   // Machines, spaces and sessions keep their folds across restarts; agents and groups don't.
   saveFolds() {
-    localStorage.setItem("folded", JSON.stringify([...this.folded].filter((k) => /^(srv|ses|sp|nih):/.test(k))));
+    localStorage.setItem("folded", JSON.stringify([...this.folded].filter((k) => /^(srv|ses|sp|nih|rr):/.test(k))));
   }
 
   // Dragging a space row lifts its block (the row and its tabs), and dragging a machine's header lifts the machine
@@ -476,8 +503,8 @@ export default class Agents extends View {
 
   // A pane's own state; compact: a ! where there is no room for "Needs you".
   paneStatus(t, state, compact = false) {
-    if (state === "working") return this.hud ? spinner(t.working, 12, PERIOD.quick).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.quick);
-    if (state === "background") return this.hud ? spinner(t.ansi5, 12, PERIOD.slow).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.ansi5).spin(PERIOD.slow);
+    if (state === "working") return (this.hud || isGlass()) ? spinner(t.working, 12, PERIOD.quick).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.quick);
+    if (state === "background") return (this.hud || isGlass()) ? spinner(t.ansi5, 12, PERIOD.slow).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.ansi5).spin(PERIOD.slow);
     if (state === "input" || state === "error") {
       // Needs you in the accent pink: yellow already marks the remote server.
       const color = state === "error" ? t.ansi1 : t.accent;
@@ -522,7 +549,7 @@ export default class Agents extends View {
         .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
   }
 
-  // A tmux session no space shows (under Not in Herdr), on a wash of its colour: a click folds its panes.
+  // A tmux session no tab shows (under Without a tab), on a wash of its colour: a click folds its panes.
   sessionRow(t, s) {
     const open = !this.folded.has(s.key);
     const remote = Boolean(s.machine);
@@ -538,7 +565,7 @@ export default class Agents extends View {
       .gap(6)
       .items_center()
       .when(remote && !tint, (el) => el.bg(REMOTE_ROW))
-      .when(Boolean(tint), (el) => el.bg(tint + "2a"))
+      .when(Boolean(tint), (el) => el.bg(tint + (this.glass ? "18" : "2a")))
       .cursor_pointer()
       .hover((el) => el.bg(tint ? tint + "33" : remote ? REMOTE_HOVER : t.hover))
       .on_click((_e, cx) => this.fold(s.key, cx))
@@ -577,7 +604,7 @@ export default class Agents extends View {
     }
   }
 
-  // A leaf of the tree: a tab, or a pane running omo. `x`: { id, label, msg, state, since, resumeAt, machine }; `on`:
+  // A leaf of the tree: a tab, or a pane running omo. `x`: { id, label, msg, state, since, resumeAt, machine, tag? }; `on`:
   // the one Herdr shows, its name bright and bold (the list frames it); `tint`: the colour of the row it hangs from, of
   // which it gets a lighter wash; `depth` 1: a pane under a tab.
   leafRow(t, x, last, now, on, tint, click, depth = 0) {
@@ -602,7 +629,7 @@ export default class Agents extends View {
       .items_center()
       .text_size(TEXT.body)
       .when(remote && !tint, (el) => el.bg(REMOTE_ROW))
-      .when(Boolean(wash), (el) => el.bg(wash + "24"))
+      .when(Boolean(wash), (el) => el.bg(wash + (this.glass ? "14" : "24")))
       .cursor_pointer()
       .hover((el) => el.bg(wash ? wash + "40" : remote ? REMOTE_HOVER : t.hover))
       .on_click((_e, cx) => click(cx))
@@ -610,8 +637,12 @@ export default class Agents extends View {
       .when(x.state === "input" || x.state === "error", (el) => el.child(div().absolute().left(on ? 7 : 3).top(6).w(2).h(16).rounded(this.sq(1)).bg(x.state === "error" ? t.ansi1 : t.accent)))
       .child(this.connector(t, last))
       .when(Boolean(mark), (el) => el.child(div().mr(6).flex_none().child(sessionSigil(t, mark, 16))))
+      // What a Requests & relays row is, and where it came from.
+      .when(Boolean(x.tag), (el) => el.child(this.hud ? caps(x.tag, TEXT.small, 600).flex_none().mr(6).text_color(t.dim)
+        : div().flex_none().mr(6).px(5).h(HEIGHT.badge).rounded(4).bg(t.raised).flex().items_center().text_size(TEXT.caption).text_color(t.muted).child(x.tag)))
       .child(h_flex().flex_1().min_w(0).gap(6).items_center()
-        .child(div().min_w(0).flex_none().max_w(msg ? 130 : 220).truncate().text_color(on ? "#ffffff" : quiet ? t.muted : t.foreground)
+        // It narrows with the row (a long name, a tag beside it) rather than running under the state and time.
+        .child(div().min_w(0).flex_initial().max_w(msg ? 130 : 220).truncate().text_color(on ? "#ffffff" : quiet ? t.muted : t.foreground)
           .when(this.hud, (el) => el.font_family(display()).font_weight(600).text_size(TEXT.name)).when(on, (el) => el.font_weight(700)).child(x.label))
         .when(Boolean(msg), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${msg}`))))
       .when(Boolean(wake) && !goalWait, (el) => el.child(div().flex_none().ml(6).text_size(TEXT.meta).text_color(t.ansi5).when(this.hud, (e) => e.font_family(mono())).child(countdown(x.resumeAt - now))))
@@ -621,8 +652,31 @@ export default class Agents extends View {
 
   // A pane running omo, named after its window (else its folder); a click shows it.
   paneRow(t, p, last, now, on, tint, depth = 0) {
-    const label = GENERIC.has(p.window) ? p.project : p.window;
+    const label = generic(p.window) ? p.project : p.window;
     return this.leafRow(t, { ...p, id: `tp-${p.pane}`, label }, last, now, on, tint, (cx) => this.show(p, cx), depth);
+  }
+
+  // An omo pane another machine or session started, under Requests & relays: a request's task (#id and its title), or
+  // a handoff's or moved session's window (else its folder, else the machine when it started at home), tagged with what
+  // it is and where it came from. A click shows it.
+  relayRow(t, { p, o, q }, last, now, on) {
+    const named = !generic(p.window) && p.window !== "handoff" && !/^req-\d+$/.test(p.window);
+    const place = /^\/(Users|home)\/[^/]+\/?$/.test(p.path) ? p.machine || "This Mac" : p.project;
+    const label = o.kind === "request" ? `#${o.id}${q?.title ? ` ${q.title}` : ""}` : named ? p.window : place;
+    const from = q?.requester?.machine || o.from;
+    const kind = o.kind === "move" ? "moved" : o.kind;
+    return this.leafRow(t, { ...p, id: `rr-${p.pane}`, label, tag: from ? `${kind} \u00b7 ${from}` : kind }, last, now, on, null, (cx) => this.show(p, cx));
+  }
+
+  // A request still open with no omo pane of its own: waiting for you to approve it, or approved and running. A click
+  // opens the Requests tab, where it is approved, watched and answered.
+  requestRow(t, q, last, now) {
+    const from = q.requester?.machine;
+    const leaf = {
+      id: `rq-${q.id}`, label: `#${q.id} ${q.title ?? ""}`.trim(), tag: from ? `${q.kind} \u00b7 ${from}` : q.kind,
+      msg: q.state === "pending" ? "" : q.state, state: q.state === "pending" ? "input" : "working", since: q.at ?? null, resumeAt: null, machine: "",
+    };
+    return this.leafRow(t, leaf, last, now, false, null, () => run("requests.open"));
   }
 
   // A pane's tree line: an elbow to the pane, and the line on down to the next one unless it's the last.
@@ -774,7 +828,8 @@ export default class Agents extends View {
       .flex_none()
       .gap(6)
       .items_center()
-      .bg(color + (w.active ? "40" : "26"))
+      // Half as strong on netrunner's glass, so a space reads as tinted glass rather than a block of colour.
+      .bg(color + (this.glass ? (w.active ? "2e" : "17") : w.active ? "40" : "26"))
       .cursor_pointer()
       .hover((el) => el.bg(color + "40"))
       .on_hover((on, cx) => {
@@ -793,7 +848,7 @@ export default class Agents extends View {
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).text_color(t.dim)))
       .child(tree
         ? svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)
-        : this.hud ? sigil(t, this.sigilOf(w), color, 18, { on: w.active, state: top })
+        : this.hud || this.glass ? sigil(t, this.sigilOf(w), color, 18, { on: w.active, state: top })
         : h_flex().size(16).flex_none().rounded(4).bg(color).items_center().justify_center().text_size(TEXT.caption).font_bold()
           .text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?"))
       .child(h_flex().flex_initial().min_w(SIDE_MIN).gap(6).items_center()
@@ -810,7 +865,7 @@ export default class Agents extends View {
   // most needs you, else Herdr's state for the agent in it. A click goes to it.
   tabRow(t, r, x, last, now, on) {
     const p = x.top;
-    const leaf = { id: `tb-${x.ctx.id}`, label: x.label, msg: p?.msg ?? "", state: x.state, since: p?.since ?? null, resumeAt: p?.resumeAt ?? null, machine: x.machine };
+    const leaf = { id: `tb-${x.ctx.id}`, label: x.label, msg: p?.msg ?? x.note, state: x.state, since: p?.since ?? null, resumeAt: p?.resumeAt ?? null, machine: x.machine };
     return this.leafRow(t, leaf, last, now, on, r.color, () => run("tab.select", { id: x.ctx.id }));
   }
 
@@ -842,7 +897,7 @@ export default class Agents extends View {
       .child(h_flex().relative().size(26).rounded(this.sq(8)).items_center().justify_center()
         .border_1().border_color(on ? t.accent : "#00000000")
         .when(on, (el) => el.bg(remote ? REMOTE_SELECTED : t.selected))
-        .child(this.hud ? sigil(t, this.sigilOf(w), color, 20, { on, state: top })
+        .child(this.hud || this.glass ? sigil(t, this.sigilOf(w), color, 20, { on, state: top })
           : h_flex().size(18).rounded(5).bg(color).items_center().justify_center().text_size(TEXT.meta).font_bold()
             .text_color("#ffffff").opacity(on || lit ? 1 : 0.7).child([...w.name][0]?.toUpperCase() ?? "?"))
         // The tab count: in the HUD a cyan count in the sigil's cut top-right corner, clear of the glyph.
@@ -878,24 +933,35 @@ export default class Agents extends View {
     this.loadingTabs = true;
     const names = ["", ...this.spaceData.machines.filter((k) => k.state === "connected").map((k) => k.name)];
     const clientsF = `c${SEP}#{client_pid}${SEP}#{session_name}${SEP}#{window_id}${SEP}#{window_index}`;
-    const panesF = `p${SEP}#{pane_id}${SEP}#{window_id}${SEP}#{@omo_transcript}`;
+    const panesF = `p${SEP}#{pane_id}${SEP}#{window_id}${SEP}#{pane_current_command}${SEP}#{@omo_transcript}${SEP}#{@omo_origin}${SEP}#{window_name}`;
     cx.spawn(async (cx) => {
       const outs = await Promise.all(names.map((m) => (m
         ? exec("sh", ["-c", 'exec tmux -u list-clients -F "$1" \\; list-panes -a -F "$2"', "tmux", clientsF, panesF], { on: m, timeout: 5000 })
         : exec("/opt/homebrew/bin/tmux", ["-u", "list-clients", "-F", clientsF, ";", "list-panes", "-a", "-F", panesF], { timeout: 5000 }))
-        .then((r) => (r.code === 0 ? r.stdout : ""), () => "")));
-      const map = {}, sids = {};
+        .then((r) => (r.code === 0 ? r.stdout : null), () => null)));
+      const map = {}, sids = {}, origins = {};
       const terms = terminals().filter(tmuxClient);
       names.forEach((m, i) => {
         const prefix = m ? `${m}/` : "";
-        const clients = new Map(), windows = new Map();
+        // A machine that didn't answer this time keeps its panes' origins, so they don't drop into their sessions.
+        if (outs[i] === null) {
+          for (const [pane, o] of Object.entries(this.origins)) if ((pane.includes("/") ? pane.split("/")[0] : "") === m) origins[pane] = o;
+          return;
+        }
+        // shells: the windows whose every pane is back at a shell prompt (true), or runs something (false).
+        const clients = new Map(), windows = new Map(), shells = new Map();
         for (const line of outs[i].split("\n")) {
           const f = line.split(SEP);
           if (f[0] === "c") clients.set(f[1], f.slice(2));
           else if (f[0] === "p") {
-            windows.set(f[2], [...(windows.get(f[2]) ?? []), `${prefix}${f[1]}`]);
+            // tmux lists a pane once for each session showing its window, tab mode's grouped sessions included.
+            const pane = `${prefix}${f[1]}`;
+            windows.set(f[2], (windows.get(f[2]) ?? new Set()).add(pane));
+            shells.set(f[2], (shells.get(f[2]) ?? true) && /^-?(zsh|bash|fish|sh|dash)$/.test(f[3]));
             // omo names its transcript <time>_<session id>.jsonl: the pane's session, for its avatar.
-            if (f[3]) sids[`${prefix}${f[1]}`] = f[3].replace(/^.*_/, "").replace(/\.jsonl$/, "");
+            if (f[4]) sids[pane] = f[4].replace(/^.*_/, "").replace(/\.jsonl$/, "");
+            const origin = originOf(f[5], f.slice(6).join(SEP));
+            if (origin) origins[pane] = origin;
           }
         }
         for (const term of terms) {
@@ -904,12 +970,16 @@ export default class Agents extends View {
           if (!c) continue;
           const [session, win, index] = c;
           const own = /^(.+)~\d+$/.exec(session)?.[1];
-          map[term.address] = { session: `${prefix}${own ?? session}`, tabbed: Boolean(own), window: win, index, panes: windows.get(win) ?? [] };
+          map[term.address] = { session: `${prefix}${own ?? session}`, tabbed: Boolean(own), window: win, index, panes: [...(windows.get(win) ?? [])], shell: shells.get(win) ?? false };
         }
       });
       this.loadingTabs = false;
       if (JSON.stringify(this.paneSids ?? {}) !== JSON.stringify(sids)) {
         this.paneSids = sids;
+        cx.notify();
+      }
+      if (JSON.stringify(this.origins) !== JSON.stringify(origins)) {
+        this.origins = origins;
         cx.notify();
       }
       if (JSON.stringify(shared("tmux.tabs") ?? {}) !== JSON.stringify(map)) {
@@ -962,7 +1032,7 @@ export default class Agents extends View {
   // compact: a ! for blocked where a header already says "Needs you".
   status(t, a, compact = false) {
     const color = t[a.status] ?? t.dim;
-    if (a.status === "working") return this.hud ? spinner(t.working, 12, PERIOD.quick).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.quick);
+    if (a.status === "working") return (this.hud || isGlass()) ? spinner(t.working, 12, PERIOD.quick).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.quick);
     if (a.status === "blocked" && compact) return div().size(14).flex_none().rounded(this.sq(4)).bg(t.blocked + "26").text_size(TEXT.meta).font_bold().text_color(t.blocked).flex().items_center().justify_center().child("!");
     if (a.status === "blocked" && this.hud) return this.chip(t.blocked, "Needs you");
     if (a.status === "blocked") return div().flex_none().px(6).h(HEIGHT.chip).rounded(5).bg(t.blocked + "26").text_size(TEXT.meta).font_semibold().text_color(t.blocked).flex().items_center().child("Needs you");
@@ -974,6 +1044,7 @@ export default class Agents extends View {
   render(cx) {
     const t = theme();
     this.hud = isHud();
+    this.glass = isGlass();
     if (props()?.sortMenu) return this.sortMenu(t);
     const collapsed = narrow();
     const sort = sortOf();
@@ -1187,7 +1258,12 @@ export default class Agents extends View {
     const colors = spaceColors();
     const keyOf = (p) => (p.machine ? `${p.machine}/${p.session}` : p.session);
     const bySession = new Map();
-    for (const p of this.tmuxPanes) bySession.set(keyOf(p), [...(bySession.get(keyOf(p)) ?? []), p]);
+    // What another machine or session started goes under Requests & relays, not the session it was started in.
+    const origins = this.origins;
+    const relayed = this.tmuxPanes.filter((p) => origins[p.pane]);
+    const omoPanes = new Set(this.tmuxPanes.map((p) => p.pane));
+    const terms = new Map(all.map((x) => [x.address, x]));
+    for (const p of this.tmuxPanes) if (!origins[p.pane]) bySession.set(keyOf(p), [...(bySession.get(keyOf(p)) ?? []), p]);
     const shownSessions = new Set();
     const spaceRows = this.spaceData.ordered(ps).map(({ w, g, tree }) => {
       const tabs = (w.tabs ?? []).map((ctx) => {
@@ -1200,26 +1276,36 @@ export default class Agents extends View {
         const lead = ps.find((p) => p.tab === ctx.id);
         return {
           ctx, m, omo, top, machine: w.machine ?? "",
+          // A tab mode tab on a window holding only what another machine or session started, which Requests & relays
+          // lists instead.
+          relay: Boolean(m?.tabbed) && m.panes.some((p) => origins[p]) && !m.panes.some((p) => omoPanes.has(p) && !origins[p]),
+          // A tab whose tmux client has gone keeps the name of the work it showed, over a bare shell; so does a tab mode
+          // tab whose window is back at a shell prompt (its omo ended).
+          note: !m ? (clientGone(terms.get(lead?.terminal)) ? "tmux exited" : "") : m.tabbed && m.shell ? "shell" : "",
           state: top?.state ?? HERDR_STATE[ctx.status] ?? null,
           label: ctx.named ? ctx.name : m ? m.session.split("/").pop() : lead?.program?.name || lead?.title || ctx.name,
         };
       });
-      const session = tabs.find((x) => x.m)?.m.session ?? null;
+      // Its tabs, but those holding only what Requests & relays lists.
+      const shown = tabs.filter((x) => !x.relay);
+      const session = shown.find((x) => x.m)?.m.session ?? null;
       // In tab mode a window whose tab you closed keeps its omo panes: they follow the tabs, and showing one opens its
       // tab again.
-      const listed = new Set(tabs.flatMap((x) => x.omo.map((p) => p.pane)));
+      const listed = new Set(shown.flatMap((x) => x.omo.map((p) => p.pane)));
       const loose = session ? (bySession.get(session) ?? []).filter((p) => !listed.has(p.pane)) : [];
       return {
-        w, g, tree, tabs, loose, session, key: `sp:${w.id}`, machine: w.machine ?? "",
-        states: [...tabs.map((x) => x.state), ...loose.map((p) => p.state)],
+        w, g, tree, tabs: shown, loose, session, key: `sp:${w.id}`, machine: w.machine ?? "",
+        // A space left with nothing of its own (the "requests" or "relays" session's) goes: its panes are listed above.
+        hidden: tabs.length > 0 && !shown.length && !loose.length,
+        states: [...shown.map((x) => x.state), ...loose.map((p) => p.state)],
         // Its agents' states, in tab order: each omo pane once, and the agent of a tab that isn't tmux.
-        agents: [...new Map([...tabs.flatMap((x) => x.omo), ...loose].map((p) => [p.pane, p.state])).values(),
-          ...tabs.filter((x) => !x.m && x.state).map((x) => x.state)],
-        top: topOf([...tabs.map((x) => x.state), ...loose.map((p) => p.state)]),
-        msg: urgent([...tabs.flatMap((x) => (x.top ? [x.top] : [])), ...loose])?.msg ?? "",
+        agents: [...new Map([...shown.flatMap((x) => x.omo), ...loose].map((p) => [p.pane, p.state])).values(),
+          ...shown.filter((x) => !x.m && x.state).map((x) => x.state)],
+        top: topOf([...shown.map((x) => x.state), ...loose.map((p) => p.state)]),
+        msg: urgent([...shown.flatMap((x) => (x.top ? [x.top] : [])), ...loose])?.msg ?? "",
         color: this.spaceColor(t, w, session, colors),
       };
-    });
+    }).filter((r) => !r.hidden);
     // The tree, per machine (this computer first unless you dragged the machines into another order): its spaces in
     // Herdr's order with their tabs, then the omo sessions no space shows. Rows know where they sit, so a move slides,
     // and a drag can lift a space with its tabs or a machine with everything under it.
@@ -1245,7 +1331,9 @@ export default class Agents extends View {
     const hereTab = here?.tabs.find((x) => x.ctx.active);
     const herePane = hereTab && kidsOf(hereTab).find((p) => p.pane === shownPane);
     const hereLeaf = !hereTab ? here?.key : herePane ? `tp-${hereTab.ctx.id}-${herePane.pane}` : `tb-${hereTab.ctx.id}`;
-    const hereRow = here && ([`srv:${here.machine}`, here.key].find((key) => this.folded.has(key)) ?? hereLeaf);
+    // A pane under Requests & relays stands for itself, or for the section while that is folded.
+    const hereRelay = relayed.some((p) => p.pane === shownPane) ? (this.folded.has("rr:all") ? "rr:all" : `rr-${shownPane}`) : null;
+    const hereRow = hereRelay ?? (here && ([`srv:${here.machine}`, here.key].find((key) => this.folded.has(key)) ?? hereLeaf));
     const treeItems = [];
     const tintOrder = [];
     let ghostRows = null;
@@ -1256,7 +1344,7 @@ export default class Agents extends View {
     // One machine's rows, its header first.
     const section = (m) => {
       let mine = spaceRows.filter((r) => r.machine === m);
-      const hidden = serverTree(this.tmuxPanes.filter((p) => p.machine === m && !shownSessions.has(keyOf(p))))[0]?.sessions ?? [];
+      const hidden = serverTree(this.tmuxPanes.filter((p) => p.machine === m && !origins[p.pane] && !shownSessions.has(keyOf(p))))[0]?.sessions ?? [];
       const own = (key) => key.slice(m ? m.length + 1 : 0);
       tintOrder.push({ machine: m, names: [...new Set([...mine.flatMap((r) => (r.session ? [own(r.session)] : [])), ...hidden.map((s) => s.name)])] });
       const states = mine.flatMap((r) => r.states);
@@ -1299,13 +1387,36 @@ export default class Agents extends View {
       // Folded until opened: a click on one of their panes opens its session in Herdr.
       const key = `nih:${m}`, open = this.folded.has(key);
       const quiet = hidden.flatMap((s) => s.panes).map((p) => p.state);
-      add(key, HEAD_H, () => this.branch(t, { key, open, glyph: "terminal", label: "Not in Herdr", color: null, count: hidden.length, needs: count(quiet, "input", "error"), top: topOf(quiet) }));
+      add(key, HEAD_H, () => this.branch(t, { key, open, glyph: "terminal", label: "Without a tab", color: null, count: hidden.length, needs: count(quiet, "input", "error"), top: topOf(quiet) }));
       if (!open) return;
       for (const s of hidden) {
         add(s.key, ROW_H, () => this.sessionRow(t, s));
         if (!this.folded.has(s.key)) s.panes.forEach((p, i) => add(`tp-${p.pane}`, ROW_H, () => this.paneRow(t, p, i === s.panes.length - 1, now, false, tintOf(s))));
       }
     };
+    // Requests & relays, above the machines: the requests still open that have no omo pane yet (waiting for you, or
+    // approved and running), then the omo panes another machine or session started, wherever they run.
+    const reqData = shared("requests.data");
+    const requests = new Map((reqData?.requests ?? []).map((q) => [String(q.id), q]));
+    const relayRows = relayed.map((p) => {
+      const o = origins[p.pane];
+      return { p, o, q: o.kind === "request" ? requests.get(o.id) ?? null : null };
+    });
+    const started = new Set(relayRows.filter((x) => x.o.kind === "request").map((x) => x.o.id));
+    const openRequests = (reqData?.requests ?? []).filter((q) => OPEN_REQUEST.has(q.state) && !started.has(String(q.id)));
+    if (relayRows.length || openRequests.length) {
+      const key = "rr:all";
+      const states = [...openRequests.map((q) => (q.state === "pending" ? "input" : "working")), ...relayRows.map((x) => x.p.state)];
+      add(key, HEAD_H, () => this.branch(t, { key, glyph: "git-compare", label: "Requests & relays", color: null, count: states.length, needs: count(states, "input", "error"), top: topOf(states) }));
+      if (!this.folded.has(key)) {
+        const n = states.length;
+        openRequests.forEach((q, i) => add(`rq-${q.id}`, ROW_H, () => this.requestRow(t, q, i === n - 1, now)));
+        relayRows.forEach((x, i) => {
+          const row = `rr-${x.p.pane}`;
+          add(row, ROW_H, () => this.relayRow(t, x, openRequests.length + i === n - 1, now, row === hereRow));
+        });
+      }
+    }
     for (const m of machineKeys) {
       const start = rowY, first = treeItems.length;
       section(m);
@@ -1325,21 +1436,24 @@ export default class Agents extends View {
     const motion = this.motion;
     // A row in its wrapper: drawn first where it was (or clear, coming in), then let go to slide home.
     // The list's own background, so a row sliding over another hides it instead of mixing their text. The shown one
-    // gets a red wash under it and a red frame over it. Each slides inside a slot that is already where the row will be,
+    // gets a red wash under it and a red frame over it (on netrunner's glass, a faint cyan wash in a thin rounded cyan
+    // ring). Each slides inside a slot that is already where the row will be,
     // since scroll_to_item measures the list's direct children.
     const tmuxRows = treeItems.map((x) => {
       const f = motion?.fly[x.key];
       const on = x.key === hereRow;
       const cover = () => div().absolute().top(0).left(0).size_full();
-      return div().h(x.h).flex_none().child(div().id(`mv-${x.key}-${motion?.gen[x.key] ?? 0}`).relative().bg(t.chrome)
+      // On netrunner's glass the rows are clear, so the card's glass shows through rather than a darker inset.
+      return div().h(x.h).flex_none().child(div().id(`mv-${x.key}-${motion?.gen[x.key] ?? 0}`).relative().bg(this.glass ? "#00000000" : t.chrome)
         .top(f?.top ?? 0).opacity(f?.fade ? 0 : 1).transition("top", SLIDE).transition("opacity", SLIDE)
-        .when(on, (el) => el.child(cover().bg(FOCUS_EDGE + "4d")))
+        .when(on, (el) => el.child(this.glass ? cover().rounded(6).bg(t.working.slice(0, 7) + "1a") : cover().bg(FOCUS_EDGE + "4d")))
         .child(x.draw())
-        .when(on, (el) => el.child(cover().border_1().border_l(3).border_r(3).border_color(FOCUS_EDGE))));
+        .when(on, (el) => el.child(this.glass ? cover().rounded(6).border_1().border_color(t.working.slice(0, 7) + "99")
+          : cover().border_1().border_l(3).border_r(3).border_color(FOCUS_EDGE))));
     });
     // The lifted copy: a full-width layer at the pointer's height, holding a raised card of the rows.
     const lifted = held && ghostRows
-      ? div().id("drag-ghost").absolute().left(0).top(held.top + held.dy).w_full().pl(8).pr(LIST_LANE)
+      ? div().id("drag-ghost").absolute().left(0).top(held.top + held.dy).w_full().pl(this.glass ? 12 : 8).pr(LIST_LANE)
         .child(div().overflow_hidden().bg(t.popover).border_1().border_color(t.input).shadow_lg()
           .child(v_flex().children(ghostRows.map((r) => r.draw(true)))))
       : null;
@@ -1369,9 +1483,9 @@ export default class Agents extends View {
       .min_h(0)
       // Heard here, not on the list: a scroll area takes the wheel for itself.
       .on_scroll_wheel(() => { this.follow = false; })
-      .bg(t.chrome)
+      .bg(this.glass ? "#00000000" : t.chrome)
       .border_t(1)
-      .border_color(t.border)
+      .border_color(this.glass ? "#ffffff14" : t.border)
       .text_size(TEXT.body)
       // On the rail the list is named too; the sidebar's toggle is at its top (workspace-chrome-tmux).
       .when(collapsed, (el) => el.child(h_flex().h(HEIGHT.head).flex_none().justify_center().items_center().text_size(TEXT.micro).font_semibold()
@@ -1379,7 +1493,7 @@ export default class Agents extends View {
       .when(!collapsed, (el) =>
         el.child(
           h_flex()
-            .px(16)
+            .px(this.glass ? INSET.card : 16)
             .h(HEIGHT.bar)
             .pt(16)
             .pb(6)
@@ -1414,8 +1528,10 @@ export default class Agents extends View {
             ),
         ),
       )
-      .when(Boolean(problem) && !collapsed, (el) => el.child(div().px(16).pb(4).text_size(TEXT.small).text_color(t.ansi1).child(problem)))
-      .child(v_flex().id("ag-list").relative().flex_1().min_h(0).pl(collapsed ? 0 : 8).pr(collapsed ? RAIL_LANE : LIST_LANE).overflow_y_scrollbar().track_scroll(this.scroll).mode(collapsed ? "scrolling" : "always")
+      .when(Boolean(problem) && !collapsed, (el) => el.child(div().px(this.glass ? INSET.card : 16).pb(4).text_size(TEXT.small).text_color(t.ansi1).child(problem)))
+      // On glass the rows sit as far in as the scrollbar's lane on the right, so their rounded highlight is concentric with
+      // the card's corners.
+      .child(v_flex().id("ag-list").relative().flex_1().min_h(0).pl(collapsed ? 0 : this.glass ? LIST_LANE : 8).pr(collapsed ? RAIL_LANE : LIST_LANE).overflow_y_scrollbar().track_scroll(this.scroll).mode(collapsed ? "scrolling" : "always")
         .when(Boolean(this.drag?.moved), (el) => el.cursor_grabbing())
         .on_mouse_move((e, cx) => this.dragMove(e, cx))
         // Every release ends a press, including one on a control inside a row (a fold chevron, a header's +) whose

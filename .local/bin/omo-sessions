@@ -550,9 +550,11 @@ deliver_work() {
     prompt+=" The work covers Studio task(s) $tasks: before changing anything, run \`omo-work bind ${tasks%% *}${client:+ $client}$([[ $kind == in-house ]] && echo ' --in-house')\`."
   fi
   prompt+=$'\n\nIts handoff:\n\n'"$(jq -r 'if (.summary // "") == "" then "(none was written; start from the end of its transcript)" else .summary end' <<<"$record")"
-  # In the tmux session its project goes in on every machine, else one named as the one it left.
+  # In the tmux session its project goes in on every machine, else one named as the one it left, else "relays" with
+  # the other work handed over, rather than a session named after its folder (home's, on a fresh machine).
   session=$(tmux_session_for "$cwd")
-  pane=$(launch "$cwd" "${session:-$(jq -r '.from.tmux // empty' <<<"$record")}" "${name:-moved}" "$id" --name "${name:-moved}" -- "[Handoff $id from $from] $prompt") ||
+  [[ -n $session ]] || session=$(jq -r '.from.tmux // empty' <<<"$record")
+  pane=$(launch "$cwd" "${session:-relays}" "${name:-moved}" "$id" --name "${name:-moved}" -- "[Handoff $id from $from] $prompt") ||
     move_failed "couldn't open a tmux window on $machine"
   # The tmux session it is in, so the machine it came from can show it in Herdr.
   update_handoff "$record" '.status = "delivered" | .to.session = $s' --arg s "$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null)"
@@ -585,7 +587,8 @@ cmd_deliver() {
     cwd=${cwd:-$HOME}
     if [[ ! -d $cwd ]]; then
       status=failed detail="no folder $cwd on $(self_machine)"
-    elif ! launch "$cwd" "" handoff "$id" -- "[Handoff $id from $from] $task" >/dev/null; then
+    # A task handed to a new session starts in "relays", apart from the sessions of the work here.
+    elif ! launch "$cwd" relays handoff "$id" -- "[Handoff $id from $from] $task" >/dev/null; then
       status=failed detail="couldn't open a tmux window on $(self_machine)"
     fi
   fi
