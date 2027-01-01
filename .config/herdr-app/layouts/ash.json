@@ -327,13 +327,6 @@
                           }
                         },
                         {
-                          "id": "alfred",
-                          "type": "block",
-                          "content": {
-                            "mod": "alfred"
-                          }
-                        },
-                        {
                           "id": "requests",
                           "type": "block",
                           "content": {
@@ -450,19 +443,6 @@
               },
               "content": {
                 "mod": "reviews-tmux",
-                "props": {
-                  "headless": true
-                }
-              }
-            },
-            {
-              "id": "data-alfred",
-              "type": "block",
-              "size": {
-                "px": 0
-              },
-              "content": {
-                "mod": "alfred",
                 "props": {
                   "headless": true
                 }
