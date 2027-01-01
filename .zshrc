@@ -546,3 +546,8 @@ export PATH=$PATH:$HOME/.maestro/bin
 if [[ -r ~/.zshrc.local ]]; then
     source ~/.zshrc.local
 fi
+
+# Added by LM Studio CLI (lms)
+export PATH="$PATH:$HOME/.cache/lm-studio/bin"
+# End of LM Studio CLI section
+
