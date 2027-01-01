@@ -1121,6 +1121,13 @@ cmd_resurrect() {
     exec >>"$state/resurrect.log" 2>&1
     note "tmux server $server is up: reattaching Herdr's tabs, then reopening sessions"
     "$HOME/.local/bin/omo-status" reattach
+    # The session tmux was started in (boot's "0") goes once the others are back, while it holds only shells:
+    # tmux-resurrect drops it only when it restores into a server holding nothing else, and continuum's next save would
+    # bring it back with every restore after.
+    if (($(tmux list-sessions 2>/dev/null | grep -c .) > 1)) && tmux has-session -t '=0' 2>/dev/null &&
+      ! tmux list-panes -s -t '=0' -F '#{pane_current_command}' | grep -vqxE 'zsh|bash|fish|sh'; then
+      tmux kill-session -t '=0' && note "closed the session tmux was started in (0)"
+    fi
   fi
   for file in "$running"/*.json; do
     [[ -f $file ]] || continue
@@ -1174,21 +1181,15 @@ cmd_resurrect() {
 
 # The launchd agent's job at login (`install`): starts the tmux server if none runs, so tmux-boot-restore restores the
 # last save and tmux-resurrect's restore hook runs `resurrect`. tmux starts through the login shell, so its panes get
-# what a terminal's shell has, and in session "0", which tmux-resurrect drops once it has restored the others.
+# what a terminal's shell has, and in session "0", which `resurrect` closes once the others are back.
 # On Linux, a server's tmux has no plugins to restore panes, so the systemd unit `install` writes runs it with
 # --resurrect, which reopens the sessions a reboot ended in new windows.
 cmd_boot() {
-  local made=0
   # has-session, not list-sessions: a server tmux.service keeps running with no sessions lists none and succeeds.
   if ! tmux has-session >/dev/null 2>&1; then
     "${SHELL:-/bin/zsh}" -lic 'tmux new-session -d' </dev/null >/dev/null 2>&1
-    made=1
   fi
-  if [[ ${1:-} == --resurrect ]]; then
-    cmd_resurrect
-    # With no tmux-resurrect to drop it, the session made to start tmux goes once the reopened ones are there.
-    if ((made)) && (($(tmux list-sessions 2>/dev/null | grep -c .) > 1)); then tmux kill-session -t '=0' 2>/dev/null; fi
-  fi
+  [[ ${1:-} == --resurrect ]] && cmd_resurrect
   return 0
 }
 
