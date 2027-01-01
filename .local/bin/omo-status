@@ -977,7 +977,7 @@ tabs_at() {
     return
   fi
   hc exec --on "$machine" --timeout 20 bash -c "$(declare -f tmux herdr_terminal label_of base_session tab_mode tab_sessions \
-    tab_mode_set tab_of tab_session window_label tab_clients tabs_here tabs_off_here)"'
+    tab_mode_set tab_of tab_session window_label tab_clients tab_terminal tabs_here tabs_off_here)"'
     tab_sessions_file="${XDG_STATE_HOME:-$HOME/.local/state}/omo-status/tab-sessions"
     real_sessions="#{?#{m:*~[0-9]*,#{session_name}},0,1}"
     "$@"' tabs "$@"
@@ -1137,6 +1137,11 @@ tabs_sync_now() {
   fi
   if [[ -n $show ]]; then
     term=$(awk -v w="$show" '$1 == w { print $2; exit }' <<<"$map")
+    # A tab still attaching (just opened, by this sync or another) has no terminal yet: wait for its client, or there
+    # is nothing to focus.
+    if [[ -z $term && $map == *$'\n'"$show "$'\n'* ]]; then
+      term=$(tabs_at "$machine" tab_terminal "$name" "$show" 10) && term=${term:+$prefix$term}
+    fi
     [[ -n $term ]] && herdr-app "do" pane.focus --terminal "$term" >/dev/null
   fi
   return "$failed"
