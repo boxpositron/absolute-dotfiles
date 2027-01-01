@@ -264,6 +264,32 @@ in_remote_herdr() {
 
 herdr_id() { printf '%s%s' "$1" "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; }
 
+# Whether tmux client <pid> runs in a Herdr terminal: herdr-core gives its programs HC_TERMINAL_ID.
+herdr_client() {
+  if [[ -r /proc/$1/environ ]]; then
+    tr '\0' '\n' <"/proc/$1/environ" | grep -q '^HC_TERMINAL_ID='
+  else
+    ps eww -o command= -p "$1" 2>/dev/null | tr ' ' '\n' | grep -q '^HC_TERMINAL_ID='
+  fi
+}
+
+# Brings the agent's new tmux pane <pane> in front of whoever ran owt. A tmux client in Herdr stays on its own
+# session: Herdr's tab mode gives the new window a tab of its own but leaves the focus where it was, and shows a new
+# session only when asked, so omo-status show focuses that tab or opens the session's space (on a Herdr machine the
+# Mac does it). tmux runs it in the background, where it outlives this shell even when an agent's tool ran owt: it
+# waits its turn behind the tab sync tmux's hooks start for the new window, seconds on a busy machine, which owt
+# needn't. Any other client switches to the pane.
+show_pane() {
+  local pane=$1 client
+  [[ -n $pane ]] || return 0
+  client="$(tmux display-message -p '#{client_pid}' 2>/dev/null)"
+  if [[ -n $client ]] && herdr_client "$client" && command -v omo-status >/dev/null; then
+    tmux run-shell -b "$(printf '%q ' "$(command -v omo-status)" show "$pane" exact)>/dev/null 2>&1"
+  else
+    tmux switch-client -t "$pane" 2>/dev/null || true
+  fi
+}
+
 # Herdr terminals started in a workspace, as a JSON array of addresses. hc reports
 # the folder a terminal started in, which owt sets for the spaces it opens.
 ws_terminals() {
@@ -497,13 +523,14 @@ launch() {
     tmux_answers || die "this pane's tmux server does not answer at ${TMUX%%,*} (tmux-rehome check gives it back its socket); run owt from a working tmux pane"
     # In the tmux session the project's work goes in on every machine, named as on the Mac (made when missing),
     # else in this pane's.
-    local session=""
+    local session="" pane
     if command -v omo-sessions >/dev/null; then session="$(omo-sessions tmux-session "$dir" 2>/dev/null)" || session=""; fi
     if [[ -n "$session" ]] && ! tmux has-session -t "=$session" 2>/dev/null; then
-      tmux new-session -d -s "$session" -n "$window" -c "$dir" -- "$OWT_AGENT" "${args[@]}"
+      pane="$(tmux new-session -d -P -F '#{pane_id}' -s "$session" -n "$window" -c "$dir" -- "$OWT_AGENT" "${args[@]}")"
     else
-      tmux new-window ${session:+-t "=$session:"} -n "$window" -c "$dir" -- "$OWT_AGENT" "${args[@]}"
+      pane="$(tmux new-window -P -F '#{pane_id}' ${session:+-t "=$session:"} -n "$window" -c "$dir" -- "$OWT_AGENT" "${args[@]}")"
     fi
+    show_pane "$pane"
     say "opened tmux window '$window'${session:+ in session $session} running $OWT_AGENT"
   elif in_herdr; then
     local argv made
