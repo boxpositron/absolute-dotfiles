@@ -125,6 +125,16 @@ _reset_mouse_modes() { print -n '\e[?1000l\e[?1002l\e[?1003l\e[?1006l' }
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd _reset_mouse_modes
 
+# omo has quit in this tmux pane when its shell is back at a prompt while the pane still carries omo's state and no
+# job is suspended (Ctrl+Z leaves omo running): omo-status then forgets that state and names the window and its Herdr
+# tab after tmux's numbering, <session>-<window>:<pane>.
+_omo_quit() {
+  [[ -n $TMUX_PANE && ${#jobstates} -eq 0 ]] || return 0
+  [[ -n $(tmux show-options -pqv -t "$TMUX_PANE" @omo_state 2>/dev/null) ]] || return 0
+  "$HOME/.local/bin/omo-status" quit "$TMUX_PANE" >/dev/null 2>&1 &!
+}
+add-zsh-hook precmd _omo_quit
+
 # Compilation flags
 # export ARCHFLAGS="-arch x86_64"
 

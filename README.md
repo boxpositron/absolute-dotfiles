@@ -183,6 +183,7 @@ A terminal workspace, configured in `config.kdl`.
 - 1Password as the SSH agent, and an `sshm` wrapper with completion
 - tmux session helpers: `tma [session]` attaches (an fzf picker with no argument, switching the client when you are already inside tmux) and `tml [prefix]` lists sessions. Both Tab-complete the running sessions with their window counts. When no tmux server is up, `tma` starts a new session named after the argument or the current directory, and `tml` and completion say so instead of erroring
 - Resets mouse-reporting modes at each prompt, so an unclean SSH or tmux disconnect cannot leave the terminal spewing escape codes
+- In a tmux pane, a prompt that comes back while the pane still carries omo's state (omo has quit) runs `omo-status quit`, which renames the window and its Herdr tab `<session>-<window>:<pane>`
 - The `owt` wrapper, which lets `owt cd` change your directory (see [Agent workspaces](#agent-workspaces-owt))
 
 ### tmux (`.tmux.conf`)

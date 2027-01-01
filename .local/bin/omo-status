@@ -101,7 +101,7 @@
 #                                     window that closed, and puts a tab moved to another window back; on a Herdr
 #                                     machine it notes the session for the Mac, whose follow agent runs
 #                                     omo-status tabs-pending <machine>, which also names the tabs and spaces that
-#                                     machine's label_tabs and retitle asked for)
+#                                     machine's label_tabs, retitle and show asked for)
 #        omo-status retitle <name> <terminal>...
 #                                    (owt title: the Herdr tabs showing these terminals, and the spaces made for
 #                                     them, are named <name>; on a Herdr machine, by the Mac's follow agent)
@@ -352,7 +352,7 @@ label_tabs() {
 # them (the spaces made for them). A terminal Herdr hasn't placed yet (a workspace another machine started a moment
 # ago) is waited for, at most 5 s. Prints what it renamed.
 herdr_retitle() {
-  local name=$1 terms layout id tabs=0 spaces=0 end=$((SECONDS + 5))
+  local name=$1 terms tmuxed layout id tabs=0 spaces=0 end=$((SECONDS + 5))
   shift
   terms=$(printf '%s\n' "$@" | jq -R . | jq -cs .)
   while :; do
@@ -364,8 +364,10 @@ herdr_retitle() {
   for id in $(jq -r --argjson t "$terms" '.spaces[].tabs[] | select(any(.terminals[]; .terminal as $a | $t | index($a))) | .id' <<<"$layout"); do
     herdr-app "do" tab.rename --id "$id" --name "$name" >/dev/null 2>&1 && tabs=$((tabs + 1))
   done
-  for id in $(jq -r --argjson t "$terms" \
-    '.spaces[] | select([.tabs[].terminals[].terminal] | length > 0 and all(. as $a | $t | index($a))) | .id' <<<"$layout"); do
+  # A space showing tmux carries its tmux session's name (tabs_sync_now), so only one made outside tmux takes the title.
+  tmuxed=$(herdr_attached "$layout" 2>/dev/null | cut -f2 | jq -R . | jq -cs .)
+  for id in $(jq -r --argjson t "$terms" --argjson m "${tmuxed:-[]}" \
+    '.spaces[] | select([.tabs[].terminals[].terminal] | length > 0 and all(. as $a | $t | index($a)) and all(. as $a | $m | index($a) | not)) | .id' <<<"$layout"); do
     herdr-app "do" space.rename --id "$id" --name "$name" >/dev/null 2>&1 && spaces=$((spaces + 1))
   done
   echo "$spaces Herdr space(s), $tabs tab(s) renamed"
@@ -813,13 +815,22 @@ tab_of() {
 }
 
 # The label of a window's tab: label_of its first pane running omo (else its first pane), else its name.
+# A window with no omo in it is called by its name when that names something, else by tmux's numbering of its first
+# pane, "<session>-<window>:<pane>", as quit_names calls a window whose omo quit.
 window_label() {
-  local window name task path label
-  IFS=$'\x1f' read -r window name task path < <(tmux list-panes -t "$1" \
-    -F $'#{@omo_state}\x1f#{window_name}\x1f#{@omo_name}\x1f#{@omo_task}\x1f#{pane_current_path}' |
-    awk -F$'\x1f' 'NR == 1 { first = $0 } $1 != "" { print substr($0, index($0, "\x1f") + 1); found = 1; exit }
-      END { if (!found) print substr(first, index(first, "\x1f") + 1) }')
-  label=$(label_of "$window" "$name" "$task" "$path")
+  local found window name task path number label base
+  IFS=$'\x1f' read -r found window name task path number < <(tmux list-panes -t "$1" \
+    -F $'#{@omo_state}\x1f#{window_name}\x1f#{@omo_name}\x1f#{@omo_task}\x1f#{pane_current_path}\x1f#{window_index}:#{pane_index}' |
+    awk -F$'\x1f' 'NR == 1 { first = $0 } $1 != "" { print "1\x1f" substr($0, index($0, "\x1f") + 1); found = 1; exit }
+      END { if (!found) print "0\x1f" substr(first, index(first, "\x1f") + 1) }')
+  if [[ $found == 1 ]]; then
+    label=$(label_of "$window" "$name" "$task" "$path")
+  elif [[ ! $window =~ ^(bun|node|omo|zsh|bash|fish|sh|tmux)$ && ! $window =~ -[0-9]+:[0-9]+$ ]]; then
+    label=$window
+  else
+    base=$(tmux display-message -p -t "$(base_session "$1")" '#{session_name}' 2>/dev/null)
+    label=${base:+$base-$number}
+  fi
   printf '%s' "${label:-$window}"
 }
 
@@ -892,7 +903,8 @@ tabs_here() {
         tmux select-window -t "$tid:$twin"
         [[ -n $show ]] || show=$tcur
       fi
-      tab_clients "$tid" "have"$'\t'"$twin"
+      # One tab per window: a second Herdr tab attached to the same tab session closes.
+      tab_clients "$tid" "have"$'\t'"$twin" | awk -F'\t' 'NR == 1 { print; next } { print "close\t" $3 }'
       tabs+="$twin"$'\n'
     fi
   done < <(tmux list-sessions -F $'#{session_name}\t#{session_id}\t#{window_id}\t#{session_attached}\t#{session_created}')
@@ -964,8 +976,8 @@ tabs_at() {
     "$@"
     return
   fi
-  hc exec --on "$machine" --timeout 20 bash -c "$(declare -f tmux herdr_terminal label_of tab_mode tab_sessions tab_mode_set \
-    tab_of tab_session window_label tab_clients tabs_here tabs_off_here)"'
+  hc exec --on "$machine" --timeout 20 bash -c "$(declare -f tmux herdr_terminal label_of base_session tab_mode tab_sessions \
+    tab_mode_set tab_of tab_session window_label tab_clients tabs_here tabs_off_here)"'
     tab_sessions_file="${XDG_STATE_HOME:-$HOME/.local/state}/omo-status/tab-sessions"
     real_sessions="#{?#{m:*~[0-9]*,#{session_name}},0,1}"
     "$@"' tabs "$@"
@@ -1045,9 +1057,31 @@ tabs_sync_now() {
   [[ $key == */* ]] && machine=${key%%/*} name=${key#*/} prefix=$machine/
   plan=$(tabs_at "$machine" tabs_here "$name" "$all" "$show") || return 0
   [[ $plan == off ]] && return 3
-  [[ -n $plan ]] || return 0
   layout=$(herdr-app ls 2>/dev/null) || return 0
   space=$(space_of "$key" "$layout")
+  # A session's space carries the session's name, whatever renamed it since (space_of finds it by its saved id).
+  if [[ -n $space && $(jq -r --arg s "$space" '.spaces[] | select(.id == $s) | .name' <<<"$layout") != "$name" ]]; then
+    herdr-app "do" space.rename --id "$space" --name "$name" >/dev/null 2>&1
+  fi
+  # A tab of this session whose tmux client has gone (its tab session ended, the client crashed) is left at the shell
+  # it was started from, which the tmux side can't see: it closes, and its window's omo panes follow the tabs until
+  # you show one. Only a shell with nothing running in it, and also when no tab of the session is left alive. A tab
+  # just opened shows its login shell too while that starts, still running the launch ("zsh -lic ...") before it
+  # becomes the tmux client: that tab is opening, not left behind, and closing it lost a new window's tab.
+  if [[ -n $space ]]; then
+    local target fg launching created now_ms=$(($(date +%s) * 1000))
+    for term in $(jq -r --arg s "$space" '.spaces[] | select(.id == $s) | .tabs[].terminals[].terminal' <<<"$layout"); do
+      line=$(hc get "$term" --json 2>/dev/null |
+        jq -r '(.argv | index("attach-session")) as $i
+          | [if $i then .argv[$i + 2] else "" end, (.foreground.argv[0] // ""), ((.foreground.argv // []) | index("-lic") != null), (.created_ms // 0)]
+          | map(tostring) | join("\u001f")' 2>/dev/null)
+      IFS=$'\x1f' read -r target fg launching created <<<"$line"
+      [[ $target =~ ^=?(.+)~[0-9]+$ && ${BASH_REMATCH[1]} == "$name" ]] || continue
+      [[ $launching == true ]] || ((now_ms - ${created:-0} < 30000)) && continue
+      [[ $fg =~ (^|/)-?(zsh|bash|fish|sh)$ ]] && close_tab "$term"
+    done
+  fi
+  [[ -n $plan ]] || return 0
   show=""
   while IFS=$'\t' read -r kind a b c; do
     case $kind in
@@ -1127,6 +1161,30 @@ tabs_off() {
   return 0
 }
 
+# omo has quit in <pane>: its window and the Herdr tabs on it are named after tmux's numbering, "<session>-<window>:<pane>"
+# (the session a tab mode tab's session stands for), since the work they were named after is over, and the pane is no
+# longer a request's or relay's. A tab you named yourself keeps its name: only a tab called by its number, by the label
+# omo-status last gave it or by its window's old name changes.
+quit_names() {
+  local pane=$1 wid number old base name tsid tlabel terms
+  IFS=$'\x1f' read -r wid number old < <(tmux display-message -p -t "$pane" $'#{window_id}\x1f#{window_index}:#{pane_index}\x1f#{window_name}' 2>/dev/null)
+  [[ -n $wid ]] || return 0
+  base=$(tmux display-message -p -t "$(base_session "$pane")" '#{session_name}' 2>/dev/null)
+  [[ -n $base ]] || return 0
+  name=$base-$number
+  tmux set-option -p -u -t "$pane" @omo_origin \; set-option -p -u -t "$pane" @omo_task_title \; rename-window -t "$wid" "$name"
+  tsid=$(tmux display-message -p -t "=$base~${wid#@}:" '#{session_id}' 2>/dev/null) || return 0
+  [[ -n $tsid ]] || return 0
+  tlabel=$(tmux display-message -p -t "$tsid" '#{@omo_label}' 2>/dev/null)
+  terms=$(tab_clients "$tsid" tab | cut -f2)
+  [[ -n $terms ]] || return 0
+  tmux set-option -t "$tsid" @omo_label "$name"
+  # shellcheck disable=SC2086 # one terminal address per word
+  label_tabs "$name" "$tlabel" $terms
+  # shellcheck disable=SC2086
+  [[ $old == "$tlabel" ]] || label_tabs "$name" "$old" $terms
+}
+
 forget() {
   tmux set-option -p -u -t "$1" @omo_state \; set-option -p -u -t "$1" @omo_msg \; set-option -p -u -t "$1" @omo_task \
     \; set-option -p -u -t "$1" @omo_since \; set-option -p -u -t "$1" @omo_name \; set-option -p -u -t "$1" @omo_resume \
@@ -1138,6 +1196,8 @@ forget() {
 # owt title), else omo's name for the session, else the task (the last prompt's first line), else the folder.
 label_of() {
   local window=$1 name=$2 task=$3 path=$4 label
+  # A window named after tmux's numbering (quit_names) names no work.
+  [[ $window =~ -[0-9]+:[0-9]+$ ]] && window=tmux
   case $window in
     # tmux: what tmux calls a new window until its program has started.
     bun | node | omo | zsh | bash | fish | sh | tmux) label=${name:-${task:-${path##*/}}} ;;
@@ -1188,7 +1248,11 @@ summarize() {
     [[ -n $state ]] || continue
     case $cmd in
       zsh | bash | fish | sh | dash | -zsh | -bash)
-        [[ -n $forget_shells ]] && forget "$pane"
+        # omo has quit there: .zshrc's prompt hook (omo-status quit) usually got there first.
+        if [[ -n $forget_shells ]]; then
+          forget "$pane"
+          quit_names "$pane" >/dev/null 2>&1 &
+        fi
         continue
         ;;
     esac
@@ -1783,6 +1847,11 @@ case ${1:-} in
   show)
     pane=${2:?pane id required} exact=${3:-} machine=""
     [[ $pane == */* ]] && machine=${pane%%/*} pane=${pane#*/}
+    # A Herdr machine has no Herdr app to show it in: the Mac's follow agent does (tabs-pending).
+    if [[ -z $machine ]] && ! command -v herdr-app >/dev/null; then
+      herdr_request show "$pane" "$exact"
+      exit 0
+    fi
     date +%s >"$herdr_shown_file"
     # exact goes last, so another machine's older omo-status ignores it.
     IFS=$'\x1f' read -r terminal session folder tab < <(at "$machine" locate "$pane" ${exact:+"$exact"}) || exit 1
@@ -1911,13 +1980,23 @@ case ${1:-} in
           for term in "${request[@]:2}"; do terms+=("$machine/$term"); done
           ((${#terms[@]})) && herdr_retitle "${request[1]}" "${terms[@]}" >/dev/null
           ;;
+        show) "$0" show "$machine/${request[1]}" ${request[2]:+"${request[2]}"} >/dev/null 2>&1 ;;
       esac
     done < <(hc exec --on "$machine" --timeout 5 sh -c 'd="${XDG_STATE_HOME:-$HOME/.local/state}/omo-status/tabs"
       [ -f "$d/requests" ] || exit 0
       mv "$d/requests" "$d/requests.$$" && cat "$d/requests.$$" && rm -f "$d/requests.$$"')
     ;;
+  quit)
+    # omo has quit in <pane>: .zshrc runs this as the pane's shell is back at its prompt. Its state goes, and its window
+    # and tabs are named after tmux's numbering (quit_names).
+    pane=${2:?pane id required}
+    forget "$pane"
+    quit_names "$pane"
+    show_most_urgent "$pane"
+    touch "$list_tick" 2>/dev/null || { mkdir -p "${list_tick%/*}" && touch "$list_tick"; }
+    ;;
   retitle)
-    # owt title: these terminals' Herdr tabs, and the spaces made for them, take the workspace's title.
+    # owt title: these terminals' Herdr tabs, and the spaces made for them outside tmux, take the workspace's title.
     title=${2:?title required}
     shift 2
     (($#)) || exit 0
