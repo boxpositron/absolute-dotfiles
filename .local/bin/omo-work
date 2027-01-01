@@ -24,23 +24,34 @@
 # found. Names it lacks stay as found.
 #
 # Usage: omo-work hook                     (omo's hooks; reads the payload on stdin)
-#        omo-work bind <task id> [<client> [--in-house]]
+#        omo-work bind <task id> [<client> [--in-house]] [--since <when>]
 #                                          (this session's work goes to that task from now on;
 #                                           bind again to switch tasks, and the time so far
 #                                           stays with the task it was for; name the client
-#                                           for work outside its folder)
+#                                           for work outside its folder. --since moves the time
+#                                           not posted yet from <when> on to this task too: the
+#                                           work that set it up before it existed)
+#        omo-work done <task id> [--force] (the task is finished: its time must be posted, unless
+#                                           --force; this session stops logging to it, and the
+#                                           time until the next bind goes to the task bound next)
+#        omo-work unbind [--since <when>]  (the session's work is no longer for a client: nothing
+#                                           more is logged, time logged with no task is dropped, and
+#                                           --since drops the time not posted yet from <when> on)
 #        omo-work status                   (this session: client, tasks, time not posted per task)
 #        omo-work posted [<task id>]       (marks this session's logged time as posted: all of
 #                                           it, or one task's)
 #        omo-work report [<client>]        (logged time by client and task)
 #        omo-work client [<folder>]        ("<client>\t<billed|in-house>" for the code in a folder, by default
 #                                           this one; fails outside clients' code)
-# bind, status and posted find the session in $PI_SESSION_ID, which omo sets.
+# <when> is a time today ("13:05"; yesterday when that is still to come), "YYYY-MM-DD HH:MM",
+# or Unix seconds. bind, done, unbind, status and posted find the session in $PI_SESSION_ID,
+# which omo sets.
 #
 # State in ~/.local/state/omo-work: log.tsv, one stretch per line
 #   start  end  session  client  kind  task  posted      (times in Unix seconds)
-# and sessions/<id>: the session's client, kind, task (the current one), tasks (every task
-# it was bound to), transcript and open stretch.
+# dropped.tsv, the stretches unbind took out of the log, and sessions/<id>: the session's
+# client, kind, task (the current one), tasks (every task it was bound to), finished (the tasks
+# done), off (1 once unbound), transcript and open stretch.
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin:$PATH"
 
@@ -188,12 +199,54 @@ pending() {
   printf '%s in %d stretch%s, %s' "$(duration "$total")" "$n" "$( ((n > 1)) && echo es)" "$parts"
 }
 
-# One line per task with time not posted yet: "<task>: <pending summary>".
+# One line per task with time not posted yet: "<task>: <pending summary>". A third argument leaves out
+# the tasks with less than that many seconds waiting.
 unposted() {
   local s=$1 t
   while IFS= read -r t; do
     printf '%s: %s\n' "${t:-(no task)}" "$(pending "$s" "${2:-}" "$t")"
-  done < <(awk -F'\t' -v s="$s" '$3 == s && $7 == 0 { print $6 }' "$log" 2>/dev/null | awk '!seen[$0]++')
+  done < <(awk -F'\t' -v s="$s" -v min="${3:-0}" '$3 == s && $7 == 0 { if (!($6 in n)) o[++k] = $6; n[$6] += $2 - $1 }
+    END { for (i = 1; i <= k; i++) if (n[o[i]] >= min) print o[i] }' "$log" 2>/dev/null)
+}
+
+# Unix seconds for <when>: "HH:MM" today (yesterday when that is still to come), "YYYY-MM-DD HH:MM", or Unix
+# seconds. Fails for anything else.
+when() {
+  local w=$1 t
+  if [[ $w =~ ^[0-9]{9,}$ ]]; then
+    echo "$w"
+    return 0
+  fi
+  [[ $w =~ ^[0-9]{1,2}:[0-9]{2}$ ]] && w="$(date +%Y-%m-%d) $w"
+  [[ $w =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{1,2}:[0-9]{2}$ ]] || return 1
+  t=$(date -j -f '%Y-%m-%d %H:%M:%S' "$w:00" +%s 2>/dev/null || date -d "$w" +%s 2>/dev/null) || return 1
+  ((t > $(date +%s) && ${#1} <= 5)) && t=$((t - 86400))
+  echo "$t"
+}
+
+# Moves session <s>'s time not posted yet from <t> on to task <task> with client <client> and kind <kind>, splitting
+# the stretch that runs across <t>.
+move_since() {
+  [[ -f $log ]] || return 0
+  awk -F'\t' -v OFS='\t' -v s="$1" -v t="$2" -v task="$3" -v client="$4" -v kind="$5" '
+    $3 == s && $7 == 0 && $2 > t {
+      if ($1 < t) { print $1, t, $3, $4, $5, $6, $7; $1 = t }
+      $4 = client; $5 = kind; $6 = task
+    }
+    { print }' "$log" >"$log.tmp" && mv "$log.tmp" "$log"
+}
+
+# Takes session <s>'s time not posted yet out of the log into dropped.tsv: from <t> on (the stretch across <t> split),
+# and whatever of it has no task.
+drop_since() {
+  [[ -f $log ]] || return 0
+  awk -F'\t' -v OFS='\t' -v s="$1" -v t="$2" -v dropped="$state/dropped.tsv" '
+    $3 == s && $7 == 0 && ($6 == "" || $2 > t) {
+      if ($6 != "" && $1 < t) { print $1, t, $3, $4, $5, $6, $7; $1 = t }
+      print >> dropped
+      next
+    }
+    { print }' "$log" >"$log.tmp" && mv "$log.tmp" "$log"
 }
 
 who() {
@@ -206,18 +259,26 @@ who() {
 }
 
 context() {
-  local s=$1 task text time
+  local s=$1 task text time last client
   task=$(get "$s" task)
-  if [[ -z $task ]]; then
-    text="Client work: this session is in the code of $(who "$s"). Its work has no task yet. Before changing anything, read and follow $rules: settle the work's PRD, $([[ $(get "$s" kind) == in-house ]] || printf 'ask whether it is billable, ')then find or create its task and run \`omo-work bind <task id>\`. A question or a read-only look needs none of this."
+  client=$(get "$s" client)
+  last=$(get "$s" finished)
+  last=${last##* }
+  # Under a minute waiting isn't worth a reminder on every prompt.
+  time=$(unposted "$s" "" 60 | paste -sd ';' - | sed 's/;/; /g')
+  if [[ -n $time ]]; then
+    time=" Logged and not on its task yet: $time. Post each task's time in a dated comment on that task at the next milestone or when the work is done, then run \`omo-work posted <task id>\` (or \`omo-work posted\` for all of it)."
+  elif [[ -n $(unposted "$s") ]]; then
+    time=" Under a minute is logged and not on its task yet."
   else
-    time=$(unposted "$s" | paste -sd ';' - | sed 's/;/; /g')
-    if [[ -n $time ]]; then
-      time="Logged and not on its task yet: $time. Post each task's time in a dated comment on that task at the next milestone or when the work is done, then run \`omo-work posted <task id>\` (or \`omo-work posted\` for all of it). When the work moves to another task, run \`omo-work bind <task id>\` again."
-    else
-      time="All logged time is on the task."
-    fi
-    text="Client work: this session is in the code of $(who "$s"), on task $task. $time Keep the task's timeline in dated comments and close the task when the work is finished, as $rules says."
+    time=" All logged time is on its task."
+  fi
+  if [[ -z $task && -n $last ]]; then
+    text="Client work: this session works for $(who "$s"). Its last task, $last, is done, so its work has no task now.$time If more work for $client follows, find or create its task and run \`omo-work bind <task id>\` (the time since goes to it); if the work is no longer for $client, run \`omo-work unbind\`."
+  elif [[ -z $task ]]; then
+    text="Client work: this session works for $(who "$s"). Its work has no task yet. Before changing anything, read and follow $rules: settle the work's PRD, $([[ $(get "$s" kind) == in-house ]] || printf 'ask whether it is billable, ')then find or create its task and run \`omo-work bind <task id>\`. A question or a read-only look needs none of this."
+  else
+    text="Client work: this session works for $(who "$s"), on task $task.$time Moving to another task: \`omo-work bind <task id>\` (\`--since HH:MM\` also moves the set-up time from then). Task finished: post its time, then \`omo-work done <task id>\`. Work no longer for $client: \`omo-work unbind\` (\`--since HH:MM\` drops the time logged since). Keep the task's timeline in dated comments and close the task when the work is finished, as $rules says."
   fi
   jq -cn --arg c "$text" '{hookSpecificOutput: {hookEventName: "UserPromptSubmit", additionalContext: $c}}'
 }
@@ -239,6 +300,8 @@ hook() {
     put "$sid" kind "${found#*$'\t'}"
   fi
   [[ -n $transcript ]] && put "$sid" transcript "$transcript"
+  # Unbound: nothing is logged, and the agent hears nothing.
+  [[ $(get "$sid" off) == 1 ]] && return 0
   case $event in
     UserPromptSubmit)
       if [[ -n $(get "$sid" open) ]] && quiet=$(went_quiet "$transcript" "$(get "$sid" open)"); then
@@ -280,7 +343,16 @@ case ${1:-} in
     hook
     ;;
   bind)
-    task=${2:?usage: omo-work bind <task id> [<client> [--in-house]]}
+    shift
+    args=() since=""
+    while [[ $# -gt 0 ]]; do
+      case $1 in
+        --since) since=$(when "${2:-}") || die "--since takes a time: 13:05, 2026-11-07 13:05 or Unix seconds"; shift 2 ;;
+        *) args+=("$1"); shift ;;
+      esac
+    done
+    set -- bind "${args[@]}"
+    task=${2:?usage: omo-work bind <task id> [<client> [--in-house]] [--since <when>]}
     [[ $task =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] ||
       die "\"$task\" is not a task id: use the task's id from the tracker, such as 2509b49a-b327-4bf6-bd52-61b938b92015"
     s=$(session) || exit 1
@@ -295,19 +367,57 @@ case ${1:-} in
     fi
     old=$(get "$s" task)
     # The open stretch so far was for the old task; from here on the work is for this one.
-    [[ -n $old && $old != "$task" ]] && split_stretch "$s"
+    [[ -n $old && $old != "$task" || -n $since ]] && split_stretch "$s"
+    put "$s" off ""
     put "$s" task "$task"
     put "$s" tasks "$({ tr ' ' '\n' <<<"$(get "$s" tasks)"; echo "$task"; } | awk 'NF && !seen[$0]++' | paste -sd ' ' -)"
     locked retask "$s" "$task"
+    moved=""
+    if [[ -n $since ]]; then
+      locked move_since "$s" "$since" "$task" "$(get "$s" client)" "$(get "$s" kind)"
+      moved="; the time not posted since $(clock "$since" '+%Y-%m-%d %H:%M') went to it too, so it has $(pending "$s" "" "$task" || echo nothing) waiting"
+    fi
     open_stretch "$s"
-    echo "omo-work: this session's work for $(get "$s" client) ($(get "$s" kind)) goes to task $task$([[ -n $old && $old != "$task" ]] && echo " (was $old)")"
+    echo "omo-work: this session's work for $(get "$s" client) ($(get "$s" kind)) goes to task $task$([[ -n $old && $old != "$task" ]] && echo " (was $old)")$moved"
+    ;;
+  done)
+    task=${2:?usage: omo-work done <task id> [--force]}
+    s=$(session) || exit 1
+    [[ -f $state/sessions/$s ]] || die "this session isn't tracked: it isn't in a customer's code, and nothing was bound"
+    split_stretch "$s"
+    if waiting=$(pending "$s" "" "$task") && [[ ${3:-} != --force ]]; then
+      die "task $task still has $waiting not posted: post it in a dated comment on the task, run omo-work posted $task, then omo-work done $task (--force leaves it waiting)"
+    fi
+    put "$s" finished "$({ tr ' ' '\n' <<<"$(get "$s" finished)"; echo "$task"; } | awk 'NF && !seen[$0]++' | paste -sd ' ' -)"
+    if [[ $(get "$s" task) == "$task" ]]; then
+      close_stretch "$s"
+      put "$s" task ""
+      open_stretch "$s"
+      echo "omo-work: task $task is done; this session's work has no task now, and the time until the next bind goes to the task bound next"
+    else
+      echo "omo-work: task $task is done"
+    fi
+    ;;
+  unbind)
+    [[ ${2:-} == --since ]] && { since=$(when "${3:-}") || die "--since takes a time: 13:05, 2026-11-07 13:05 or Unix seconds"; }
+    [[ -z ${2:-} || ${2:-} == --since ]] || die "usage: omo-work unbind [--since <when>]"
+    s=$(session) || exit 1
+    [[ -f $state/sessions/$s ]] || die "this session isn't tracked: it isn't in a customer's code, and nothing was bound"
+    close_stretch "$s"
+    rows=$(awk -F'\t' 'END { print NR }' "$log" 2>/dev/null)
+    locked drop_since "$s" "${since:-9999999999}"
+    rows=$((rows - $(awk -F'\t' 'END { print NR }' "$log" 2>/dev/null)))
+    put "$s" task ""
+    put "$s" off 1
+    echo "omo-work: this session's work is no longer tracked for $(get "$s" client)$([[ -n ${since:-} ]] && echo "; time not posted since $(clock "$since" '+%Y-%m-%d %H:%M') dropped")$( ((rows > 0)) && echo " ($rows stretch(es) moved to $state/dropped.tsv)")"
     ;;
   status)
     s=$(session) || exit 1
     [[ -f $state/sessions/$s ]] || die "this session isn't tracked: it isn't in a customer's code, and nothing was bound"
     split_stretch "$s"
-    echo "customer: $(who "$s")"
+    echo "customer: $(who "$s")$([[ $(get "$s" off) == 1 ]] && echo " (unbound: nothing is logged)")"
     echo "task:     $(get "$s" task || true)"
+    [[ -n $(get "$s" finished) ]] && echo "done:     $(get "$s" finished)"
     others=$(tr ' ' '\n' <<<"$(get "$s" tasks)" | grep -v -x -F "$(get "$s" task)" | paste -sd ' ' - || true)
     [[ -n $others ]] && echo "earlier:  $others"
     lines=$(unposted "$s" all)
