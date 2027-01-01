@@ -1,6 +1,6 @@
 // The board: every omo session on every machine the omo board knows, from
-// agent-state (the board's session tracker, 127.0.0.1:4747 through the board
-// tunnel), in six columns: Needs you, Working, Background (the turn is over but
+// agent-state (the board's session tracker: this Mac's copy on 127.0.0.1:4747,
+// which syncs with the central one by itself), in six columns: Needs you, Working, Background (the turn is over but
 // a build, watcher or child session still runs), Done (finished in the last day),
 // Idle and Parked (closed on purpose, from the session library: a click reopens
 // one, and "Start fresh" starts a new session from its handoff). A card has the session's title, where it runs, its question or last
@@ -73,6 +73,7 @@ function ago(ms) {
   const h = Math.floor(m / 60);
   return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
 }
+const since = (ms) => (ago(ms) === "now" ? "just now" : `${ago(ms)} ago`);
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // When something happened, as its date and time of day on this Mac's clock: "18 Dec 14:32".
@@ -167,7 +168,7 @@ export default class Board extends View {
         if (this.etag) args.unshift("-H", `If-None-Match: ${this.etag}`);
         const r = await exec("curl", args);
         const status = Number(r.stderr.match(/^HTTP\/[\d.]+ (\d{3})/m)?.[1] ?? 0);
-        if (r.code !== 0 || !status) throw new Error(`agent-state didn't answer (curl ${r.code}); is the board tunnel up?`);
+        if (r.code !== 0 || !status) throw new Error(`agent-state didn't answer (curl ${r.code}); is it running on this Mac (com.agent-state.server)?`);
         if (status === 200) {
           this.sessions = JSON.parse(r.stdout);
           this.etag = r.stderr.match(/^etag:\s*(\S+)/im)?.[1] ?? null;
@@ -209,6 +210,13 @@ export default class Board extends View {
             this.localMachine = JSON.parse(state.stdout).machines.find((m) => m.host === host.stdout.trim())?.name ?? null;
             changed = true;
           }
+        }
+        // How fresh the other machines are: this Mac's copy's last exchange with the central one.
+        const health = await exec("curl", ["-fsS", "-m", "3", `${API}/healthz`]);
+        if (health.code === 0 && health.stdout !== this.healthBody) {
+          this.sync = JSON.parse(health.stdout).sync ?? null;
+          this.healthBody = health.stdout;
+          changed = true;
         }
         if (this.problem) changed = true;
         this.problem = null;
@@ -565,6 +573,13 @@ export default class Board extends View {
         .child(div().text_color(t.accent).child(">"))
         .child(this.searching ? "enter shows the first match · esc clears, then closes the search" : "click a card to show it in Herdr · a parked card reopens it · / searches")
         .child(div().flex_1())
-        .child(`agent-state · ${this.fetchedAt ? `read ${ago(now - this.fetchedAt)} ago` : "not read yet"}`));
+        .child(`agent-state · ${this.fetchedAt ? `read ${since(now - this.fetchedAt)}` : "not read yet"}`)
+        .when(Boolean(this.sync), (el) => {
+          const silent = this.sync.at ? now - this.sync.at : Infinity;
+          const lost = silent > 60000;
+          const queued = this.sync.queued ? ` · ${this.sync.queued} queued` : "";
+          return el.child(div().text_color(lost ? t.ansi1 : t.dim).when(lost && Boolean(this.sync.error), (el) => el.id("board-sync").tooltip(this.sync.error))
+            .child(`· hub ${lost ? (this.sync.at ? `out of reach for ${ago(silent)}` : "not reached yet") : `synced ${since(silent)}`}${queued}`));
+        }));
   }
 }

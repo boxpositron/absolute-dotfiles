@@ -31,8 +31,9 @@
 //
 // Which panes need you is omo-status's own state (shared "omo.list", from the hidden omo-tmux copy), so a
 // card goes once you look at its pane, however you got there, and the pane Herdr shows gets none.
-// Questions with their options, titles and replies come from agent-state (127.0.0.1:4747, through the
-// board tunnel), matched by omo session id, which names each omo pane's transcript (@omo_transcript).
+// Questions with their options, titles and replies come from agent-state (this Mac's copy, 127.0.0.1:4747, which
+// syncs with the central one by itself), matched by omo session id, which names each omo pane's transcript
+// (@omo_transcript).
 // Answers go through agent-state's
 // reply route to the session's board extension: straight from this machine's agent-state when the session listens
 // there, else through the board hub, the path Telegram replies take. The extension makes it the answer to an open
@@ -55,6 +56,12 @@ import { INK, GLASS, isHud, isGlass, sheen, spinner, display, frame, fill, caps,
 
 const SEP = "|^|";
 const AGENT_STATE = "http://127.0.0.1:4747";
+// How long this Mac's agent-state may go without an exchange with the central one before the queue says so: a held
+// exchange answers at least every 25 s.
+const SYNC_STALE = 60000;
+// A reply's states once it left here: taken by the hub, or waiting in agent-state's outbox for the hub to be back.
+const SENT = new Set(["sent", "queued"]);
+const sentLabel = (status) => (status === "sending" ? "Sending" : status === "queued" ? "Queued" : "Answered");
 // The remote servers' Cyberpunk yellow, as in the Agents tree.
 const REMOTE = "#fcee0a";
 // omo-status's states that need you, and agent-state's blocked sessions. Rank 2 comes first.
@@ -386,7 +393,7 @@ export default class PriorityQueue extends View {
 
   publish(queue) {
     const studio = this.due?.problem ? `Studio reminders may be missing: ${this.due.problem}` : null;
-    const next = { items: queue, problem: [this.problem, this.moveProblem, studio].filter(Boolean).join("\n\n") || null };
+    const next = { items: queue, problem: [this.problem, this.syncProblem, this.moveProblem, studio].filter(Boolean).join("\n\n") || null };
     if (JSON.stringify(shared("omo.queue") ?? null) !== JSON.stringify(next)) setShared("omo.queue", next);
     this.steer(queue);
   }
@@ -525,7 +532,7 @@ export default class PriorityQueue extends View {
       if (this.etag) args.unshift("-H", `If-None-Match: ${this.etag}`);
       const r = await exec("curl", args);
       const status = Number(r.stderr.match(/^HTTP\/[\d.]+ (\d{3})/m)?.[1] ?? 0);
-      if (r.code !== 0 || !status) throw new Error("agent-state didn't answer, so questions and replies are missing. Is the board tunnel up?");
+      if (r.code !== 0 || !status) throw new Error("agent-state didn't answer, so questions and replies are missing. Is it running on this Mac (com.agent-state.server)?");
       if (status === 200) {
         this.sessions = JSON.parse(r.stdout);
         this.etag = r.stderr.match(/^etag:\s*(\S+)/im)?.[1] ?? null;
@@ -536,6 +543,14 @@ export default class PriorityQueue extends View {
     } catch (e) {
       this.problem = `${e?.message ?? e}`;
     }
+    // Cards from other machines are only as fresh as this Mac's copy's last exchange with the central one.
+    const health = await exec("curl", ["-fsS", "-m", "3", `${AGENT_STATE}/healthz`]).catch(() => null);
+    let sync = null;
+    try { sync = JSON.parse(health?.stdout ?? "").sync ?? null; } catch {}
+    const silent = sync?.at ? Date.now() - sync.at : 0;
+    this.syncProblem = sync && (!sync.at || silent > SYNC_STALE)
+      ? `Cards from other machines may be out of date: this Mac's agent-state ${sync.at ? `last heard from the hub ${ago(silent)} ago` : "hasn't reached the hub yet"}${sync.error ? ` (${sync.error})` : ""}.`
+      : null;
   }
 
   async readHandoffs() {
@@ -633,7 +648,8 @@ export default class PriorityQueue extends View {
         "--data-binary", JSON.stringify({ text: text.trim() }), url]).catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
       let res = null;
       try { res = JSON.parse(r.stdout); } catch {}
-      this.status.set(it.key, res?.ok ? "sent" : res?.error ?? (r.stderr.trim() || "agent-state didn't answer"));
+      // queued: the hub is out of reach, and this Mac's agent-state sends the answer once it is back.
+      this.status.set(it.key, res?.ok ? (res.queued ? "queued" : "sent") : res?.error ?? (r.stderr.trim() || "agent-state didn't answer"));
       // An answer is the card handled, so its pin goes.
       if (res?.ok) this.unpin(it.key);
       else {
@@ -653,7 +669,7 @@ export default class PriorityQueue extends View {
     }
     for (const it of items) {
       const sent = this.answered.get(it.key);
-      if (!sent || sent.taken || this.status.get(it.key) !== "sent") continue;
+      if (!sent || sent.taken || !SENT.has(this.status.get(it.key))) continue;
       if (it.kind === sent.kind && !(sent.questions && !it.questions?.length)) continue;
       sent.taken = true;
       cx.spawn(async () => this.seen({ ...it, pane: null }, cx));
@@ -980,9 +996,9 @@ export default class PriorityQueue extends View {
       .when(!this.hud, (el) => el.border_1().border_color(t.working + "4d").bg(t.working + "0f"))
       .when(this.hud, (el) => el.relative().children(frame(6, { bg: t.working + "0f", line: t.working + "80" })))
       .child(h_flex().gap(8).items_center().font_family(mono()).text_size(TEXT.meta).font_bold().text_color(t.working)
-        .child(this.hud ? spinner(t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
+        .child((this.hud || isGlass()) ? spinner(t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
         .child(div().flex_1().min_w(0).truncate()
-          .child(this.status.get(it.key) === "sending" ? "SENDING YOUR ANSWER\u2026" : "ANSWERED \u00b7 WAITING FOR THE AGENT"))
+          .child(this.status.get(it.key) === "sending" ? "SENDING YOUR ANSWER\u2026" : this.status.get(it.key) === "queued" ? "QUEUED \u00b7 GOES WHEN THE HUB IS BACK" : "ANSWERED \u00b7 WAITING FOR THE AGENT"))
         .child(div().flex_none().font_normal().text_color(t.dim).child(ago(now - sent.at))))
       .child(div().text_size(TEXT.small).line_height(1.4).text_color(t.muted).child(said.length > 240 ? `${said.slice(0, 239)}\u2026` : said));
   }
@@ -1025,19 +1041,78 @@ export default class PriorityQueue extends View {
     const where = [it.project !== title && it.project !== it.session ? it.project : null, it.window && !GENERIC.has(it.window) && it.window !== it.project && it.window !== title ? it.window : null]
       .filter(Boolean).join(" \u00b7 ");
     if (this.hud) return this.hudCard(t, it, now, { kind, tone, band, urgent, title, where, sent });
-    return v_flex().id(`card-${it.key}`).flex_none().overflow_hidden().bg(t.chrome).border_1().border_color(urgent ? tone : band + "59")
-      .child(h_flex().id(`head-${it.key}`).h(HEIGHT.tool).flex_none().pr(10).gap(8).items_center().bg(sent ? t.dim.slice(0, 7) + "26" : band + "40").font_family(mono()).text_size(TEXT.meta)
-        .when(Boolean(it.pane || it.tmux), (el) => el.cursor_pointer().tooltip("Show it in Herdr").on_click((_e, cx) => this.goTo(it, cx)))
-        .child(h_flex().h_full().px(8).gap(6).flex_none().items_center().bg(sent ? t.muted : tone).text_color(solid(t.background)).font_bold()
-          .when(urgent, (el) => el.child(div().size(6).bg(solid(t.background)).loop("opacity", { from: 0.3, to: 1, period: PERIOD.pulse })))
-          .child(sent ? (this.status.get(it.key) === "sending" ? "SENDING" : "ANSWERED") : kind.label))
-        .when(Boolean(it.session), (el) => el.child(div().min_w(0).truncate().font_semibold().text_color(t.foreground).child(it.session)))
-        .when(Boolean(it.machine), (el) => el.child(div().flex_none().text_color(REMOTE).child(it.machine)))
-        .child(div().flex_1())
-        .child(this.pinButton(t, it)))
-      .child(h_flex().items_stretch().bg(mix(band, "#ffffff", 0.35) + "14")
-        .child(div().w(3).flex_none().bg(sent ? band + "66" : band))
-        .child(this.inside(t, it, now, title, where, sent)));
+    // A folded card keeps its header and title.
+    const glass = isGlass(), chip = sent ? t.muted : tone, folded = this.folded.has(it.key);
+    const c = folded ? null : this.countdownFor(it), desc = folded ? null : this.description(t, it), body = folded ? null : this.body(t, it);
+    // On glass a small radius inside the queue's square panel.
+    return v_flex().id(`card-${it.key}`).flex_none().overflow_hidden().bg(t.chrome).border_1()
+      .when(glass, (el) => el.rounded(6).border_color(GLASS.line))
+      .when(!glass, (el) => el.rounded(8).border_color(urgent ? tone : band + "59"))
+      .child(v_flex().px(16).pt(12).pb(folded ? 12 : 14).gap(folded ? 8 : 12)
+        .child(v_flex().gap(2)
+          .child(h_flex().id(`head-${it.key}`).gap(8).items_center()
+            .when(Boolean(it.pane || it.tmux), (el) => el.cursor_pointer().tooltip("Show it in Herdr").on_click((_e, cx) => this.goTo(it, cx)))
+            // The session's colour (as in the Agents tree) marks its name, and a clock a Studio reminder's; the kind's
+            // colour stays in the tag.
+            .child(it.kind === "reminder" ? svg("mods/workspace-chrome/clock.svg").size(12).flex_none().text_color(t.dim)
+              : div().size(8).flex_none().rounded(2).bg(sent ? t.dim : tint ?? t.dim))
+            .child(div().flex_1().min_w(0).truncate().text_size(TEXT.small).font_medium().text_color(t.muted).child(it.session || (it.kind === "reminder" ? "Reminder" : "omo")))
+            .child(this.statusBadge(t, it, kind, chip, sent))
+            // A fixed slot for the age, so the tags end in line down the column.
+            .child(h_flex().id(`at-${it.key}`).w(28).flex_none().justify_end().font_family(mono()).text_size(TEXT.meta).text_color(t.dim)
+              .tooltip(`${it.kind === "reminder" ? "Due" : "Queued"} ${fullStamp(it.since)}`).child(ago(now - it.since)))
+            .child(this.pinButton(t, it))
+            .child(this.foldButton(t, it)))
+          .when(!folded && it.kind !== "reminder" && Boolean(it.machine || where), (el) => el.child(h_flex().pl(16).gap(6).min_w(0).font_family(mono()).text_size(TEXT.meta)
+            .when(Boolean(it.machine), (row) => row.child(div().flex_none().text_color(REMOTE).child(it.machine)))
+            .when(Boolean(where), (row) => row.child(div().min_w(0).truncate().text_color(t.dim).child(where)))))
+          // A reminder's line says when it fell due, how it repeats and the machine its plan runs on.
+          .when(!folded && it.kind === "reminder", (el) => el.child(h_flex().pl(20).gap(6).min_w(0).font_family(mono()).text_size(TEXT.meta).text_color(t.dim)
+            .child(div().flex_none().child(`Due ${stamp(it.reminder.due ?? it.since)}`))
+            .when(Boolean(it.reminder.repeats) && it.reminder.repeats !== "none", (row) => row.child(div().flex_none().child(`\u00b7 repeats ${it.reminder.repeats}`)))
+            .when(Boolean(it.machine), (row) => row.child(div().flex_none().text_color(REMOTE).child(`\u00b7 ${it.machine}`))))))
+        .when(Boolean(c), (el) => el.child(this.countdown(t, it, c, now)))
+        .when(!folded && Boolean(sent), (el) => el.child(this.heldNote(t, it, sent, now)))
+        .child(v_flex().gap(10).when(Boolean(sent), (el) => el.opacity(0.45))
+          // The title and the line under it run to two lines each, cut there.
+          .child(v_flex().gap(4)
+            .child(div().text_size(TEXT.name).line_height(1.35).max_h(38).overflow_hidden().font_semibold().text_color(t.foreground).child(shorten(title, 110)))
+            .when(Boolean(desc), (el) => el.child(div().text_size(TEXT.small).line_height(1.4).max_h(34).overflow_hidden().text_color(desc.tone).child(desc.text))))
+          .when(Boolean(body), (el) => el.child(body))))
+      .when(!folded, (el) => el.child(v_flex().px(16).py(10).gap(8).border_t(1).border_color(glass ? GLASS.line : t.border)
+        .child(this.actions(t, it))
+        .when(this.replyTo === it.key, (f) => f.child(this.replyBox(t, it)))));
+  }
+
+  // A card's kind (Answered or Sending once you've answered it) as a tag sized to its label: a tint of the kind's colour
+  // with the label in that colour, in sentence case.
+  statusBadge(t, it, kind, chip, sent) {
+    const base = it.kind === "reminder" && it.reminder?.late ? "OVERDUE" : kind.label;
+    const label = sent ? sentLabel(this.status.get(it.key)) : base.charAt(0) + base.slice(1).toLowerCase();
+    return h_flex().h(HEIGHT.small).px(8).flex_none().items_center().rounded(2).bg(chip.slice(0, 7) + "29")
+      .text_size(TEXT.small).font_semibold().text_color(chip).child(label);
+  }
+
+  // The line under a card's title, off the HUD: what happened in a sentence or two, the note itself going below it. A
+  // reminder's is what its plan does (or why it couldn't be read), a move's its target, a stall's its reason, a step's
+  // or failure's omo's message, and a finished one's message when its summary doesn't open with it.
+  description(t, it) {
+    const clip = (s) => shorten(s, 160);
+    if (it.kind === "reminder") {
+      const line = planLine(it.reminder);
+      return line ? { text: clip(line), tone: it.reminder.plan ? t.muted : t.blocked } : null;
+    }
+    if (it.kind === "move") return { text: `Target: ${it.move.to.machine}`, tone: t.muted };
+    if (it.kind === "stalled") {
+      const minutes = Math.max(0, Math.floor((Date.now() - it.stalled.since) / 60000));
+      return { text: it.stalled.reason === "blocked" ? `Blocked on a question for ${minutes} min` : `Silent for ${(minutes / 60).toFixed(1)} h with work open`, tone: t.blocked };
+    }
+    // omo's message without a prefix the tag already says, or a list's dash.
+    const msg = (it.msg ?? "").trim().replace(/^(finished|step done|done|failed|error|blocked|needs your input)\s*:\s*/i, "").replace(/^[-*\u2022]\s+/, "");
+    if (!msg) return null;
+    if (it.kind === "partial" || it.kind === "error") return { text: clip(msg), tone: it.kind === "error" ? t.ansi1 : t.muted };
+    if (it.kind === "done" && !(it.summary ?? "").trim().startsWith(msg.slice(0, 40))) return { text: clip(msg), tone: t.muted };
+    return null;
   }
 
   // netrunner's HUD card: a cut-corner frame lined in the session's colour (the kind's while it needs you), the kind as
@@ -1052,7 +1127,7 @@ export default class PriorityQueue extends View {
         .child(h_flex().h(HEIGHT.chip).flex_none()
           .child(h_flex().h_full().pl(8).pr(4).gap(6).items_center().bg(chip).text_color(INK)
             .when(urgent, (el) => el.child(div().size(6).bg(INK).loop("opacity", { from: 0.3, to: 1, period: PERIOD.pulse })))
-            .child(caps(sent ? (this.status.get(it.key) === "sending" ? "Sending" : "Answered") : kind.label, TEXT.body, 700)))
+            .child(caps(sent ? sentLabel(this.status.get(it.key)) : kind.label, TEXT.body, 700)))
           .child(div().relative().w(8).h_full().child(fill([[["0%", "0%"], ["100%", "0%"], ["0%", "100%"]]], chip))))
         .when(Boolean(it.session), (el) => el.child(div().min_w(0).truncate().font_family(display()).font_weight(600).text_size(TEXT.title).text_color(t.foreground).child(it.session)))
         .when(Boolean(it.machine), (el) => el.child(caps(it.machine, TEXT.body).flex_none().text_color(REMOTE)))

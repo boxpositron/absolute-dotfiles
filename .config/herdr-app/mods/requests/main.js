@@ -14,8 +14,9 @@
 // herdr-request-watch <id>, which shows the request, waits while it is pending, and then the run itself (the relay's live
 // log, or the attended command's or task's tmux window, attached so you can type in it). Approve there and watch.
 //
-// Data: a hidden copy beside the status bar (props {headless: true}) reads agent-state's /api/requests (the hub's
-// requests and grants, through the board tunnel) every 3 s and right after an action here (shared
+// Data: a hidden copy beside the status bar (props {headless: true}) reads agent-state's /api/requests (this Mac's
+// copy of the hub's requests and grants, which the central agent-state keeps current) every 3 s and right after an
+// action here (shared
 // "requests.changed"), and publishes shared "requests.data" ({loaded, requests, grants, pending, problem}) for the tab,
 // the detail copies and the tab bar's chip. A new pending request posts a toast, plays the attention sound and shows the
 // tab; a click on the toast opens it full screen (requests.full-<id>). requests.open (keys.json) shows the tab.
@@ -133,7 +134,8 @@ async function settle(kind, id, action, minutes) {
   const args = ["-X", revoke ? "DELETE" : "POST", "-H", "content-type: application/json", "-H", `x-agent-state-intent: ${revoke ? "revoke" : "settle"}`];
   if (!revoke) args.push("--data-binary", JSON.stringify(action === "grant" ? { action, minutes } : { action }));
   try {
-    await curl([...args, `${AGENT_STATE}/api/${kind}/${id}`]);
+    const answer = await curl([...args, `${AGENT_STATE}/api/${kind}/${id}`]);
+    if (answer.queued) notify({ title: `Queued · ${stamp(Date.now())}`, body: "The hub is out of reach, so this Mac's agent-state sends it as soon as the hub is back.", level: "warning" });
   } finally {
     setShared("requests.changed", Date.now());
   }
@@ -235,7 +237,9 @@ export default class Requests extends View {
           this.allAt = now;
           this.openIds = ids;
         }
-        next = { loaded: true, requests: [...open, ...(this.earlier ?? [])], grants: body.grants ?? [], pending: open.filter((r) => r.state === "pending").length, problem: null };
+        // offline: this Mac's agent-state has lost the hub, so these are the requests as it last heard them.
+        const problem = body.offline ? `the hub is out of reach, so these are the requests as of ${stamp(body.at)} (${body.offline})` : null;
+        next = { loaded: true, requests: [...open, ...(this.earlier ?? [])], grants: body.grants ?? [], pending: open.filter((r) => r.state === "pending").length, problem };
         this.announce(open.filter((r) => r.state === "pending"));
       } catch (e) {
         const was = shared("requests.data");
