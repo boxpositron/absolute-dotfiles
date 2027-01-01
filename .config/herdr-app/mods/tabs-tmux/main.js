@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, agents, run, openOverlay, theme, window, shared, layout, settings, fonts } from "herdr";
-import { INK, PLATE, isHud, spinner, display, frame, fill, caps, readout, button as hudButton, TEXT, PERIOD, HEIGHT } from "./hud.js";
+import { INK, PLATE, isHud, isGlass, sheen, spinner, display, frame, fill, caps, readout, button as hudButton, TEXT, PERIOD, HEIGHT } from "./hud.js";
 
 // The Requests, Alfred and Agents chips at the right end draw Nerd Font glyphs (a console for requests, a tie for Alfred,
 // the butler, and a robot), as workspace-status-tmux does, since Herdr loads only its shipped icons through the dotfiles link.
@@ -92,11 +92,11 @@ export default class Tabs extends View {
       .child(on ? div().relative().font_family(settings().font_family ?? "JetBrains Mono").font_weight(700).text_size(TEXT.body).child(String(n))
         : readout(t, n, { status, pulse: Boolean(s?.waiting), h: HEIGHT.badge }).relative())
       .tooltip(tip).on_mouse_down("left", stop).on_click(toggle);
-    return h_flex().id("panel-alfred").h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(6)
+    return h_flex().id("panel-alfred").h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(isGlass() ? 2 : 6)
       .text_size(TEXT.small).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .hover(st => st.bg(t.hover)).on_mouse_down("left", stop).tooltip(tip).on_click(toggle)
       .child(glyph(TIE)).child("Alfred")
-      .when(n > 0 || Boolean(status), el => el.child(div().px(6).h(HEIGHT.badge).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono")
+      .when(n > 0 || Boolean(status), el => el.child(div().px(6).h(HEIGHT.badge).flex().items_center().rounded(isGlass() ? 2 : 4).font_family(settings().font_family ?? "JetBrains Mono")
         .text_size(TEXT.meta).bg(status ?? t.accent).text_color(t.chrome.slice(0, 7)).child(String(n))));
   }
 
@@ -116,11 +116,11 @@ export default class Tabs extends View {
       .child(on ? div().relative().font_family(settings().font_family ?? "JetBrains Mono").font_weight(700).text_size(TEXT.body).child(String(n))
         : readout(t, n, { status, pulse: n > 0, h: HEIGHT.badge }).relative())
       .tooltip(tip).on_mouse_down("left", stop).on_click(toggle);
-    return h_flex().id("panel-requests").h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(6)
+    return h_flex().id("panel-requests").h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(isGlass() ? 2 : 6)
       .text_size(TEXT.small).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
       .hover(st => st.bg(t.hover)).on_mouse_down("left", stop).tooltip(tip).on_click(toggle)
       .child(glyph(CONSOLE)).child("Requests")
-      .when(n > 0 || Boolean(status), el => el.child(div().px(6).h(HEIGHT.badge).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono")
+      .when(n > 0 || Boolean(status), el => el.child(div().px(6).h(HEIGHT.badge).flex().items_center().rounded(isGlass() ? 2 : 4).font_family(settings().font_family ?? "JetBrains Mono")
         .text_size(TEXT.meta).bg(status ?? t.accent).text_color(t.chrome.slice(0, 7)).child(String(n))));
   }
 
@@ -129,9 +129,9 @@ export default class Tabs extends View {
     const list = agents();
     const needs = list.filter(a => a.status === "blocked").length;
     const tip = `${list.length} agent${list.length === 1 ? "" : "s"}${needs ? `, ${needs} need${needs === 1 ? "s" : ""} you` : ""}`;
-    if (!hud) return h_flex().id("agents-chip").h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(6).text_size(TEXT.small).text_color(needs ? t.blocked : t.muted).tooltip(tip)
+    if (!hud) return h_flex().id("agents-chip").h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(isGlass() ? 2 : 6).text_size(TEXT.small).text_color(needs ? t.blocked : t.muted).tooltip(tip)
       .child(glyph(ROBOT)).child("Agents")
-      .child(div().px(6).h(HEIGHT.badge).flex().items_center().rounded(4).font_family(settings().font_family ?? "JetBrains Mono").text_size(TEXT.meta)
+      .child(div().px(6).h(HEIGHT.badge).flex().items_center().rounded(isGlass() ? 2 : 4).font_family(settings().font_family ?? "JetBrains Mono").text_size(TEXT.meta)
         .bg(needs ? t.blocked : t.raised).text_color(needs ? t.chrome.slice(0, 7) : t.foreground).child(String(list.length)));
     const rank = (a) => { const i = GAUGE.indexOf(a.status); return i < 0 ? GAUGE.length - 1 : i; };
     const ticks = [...list].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_TICKS);
@@ -160,7 +160,7 @@ export default class Tabs extends View {
     // netrunner's HUD: cut-corner tabs, the shown one solid yellow with dark ink, the others outlined in pink.
     const hud = isHud();
     const stop = (_e, cx) => cx.stop_propagation();
-    const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(hud ? 0 : 6).text_color(hud ? t.accent : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
+    const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(hud ? 0 : isGlass() ? 2 : 6).text_color(hud ? t.accent : t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
     const item = (c, i) => {
       const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
@@ -170,7 +170,7 @@ export default class Tabs extends View {
       return h_flex().id(`tab-${c.id}`).px(10).gap(8).items_center().flex_none().text_size(TEXT.body)
         // A rename or status dot on this or an earlier tab can push the active one out.
         .when(i <= active, el => el.on_size_change((_size, cx) => { this.scroll.scroll_to_item(active); cx.notify(); }))
-        .when(!hud, el => el.h(HEIGHT.row).rounded(7).border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
+        .when(!hud, el => el.h(HEIGHT.row).rounded(isGlass() ? 2 : 7).border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
           .hover(s => s.bg(t.hover)))
         .when(hud, el => el.relative().h(HEIGHT.row).children(frame(6, c.active ? { bg: t.blocked } : { bg: t.accent + "0d", line: t.accent + "59" }))
           .text_color(ink ?? t.accent).hover(s => (c.active ? s.opacity(0.9) : s.text_color(t.foreground))))
@@ -184,14 +184,14 @@ export default class Tabs extends View {
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(ink ?? (hud ? t.accent : t.muted)) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().when(hud, el => el.relative().font_family(display()).font_weight(c.active ? 700 : 600).text_size(TEXT.name))
           .child(c.zoomed ? `${name} Z` : name))
-        .when(c.status === "working", el => el.child(hud ? spinner(ink ?? t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(ink ?? t.working).spin(PERIOD.quick)))
-        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(hud ? 0 : 3).bg(ink ?? t[c.status])))
+        .when(c.status === "working", el => el.child((hud || isGlass()) ? spinner(ink ?? t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(ink ?? t.working).spin(PERIOD.quick)))
+        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(hud ? 0 : isGlass() ? 1 : 3).bg(ink ?? t[c.status])))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(ink ?? t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); }).child(svg("mods/pane/close.svg").size(12))));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
     // Old saved rails and a dragged-narrow sidebar can be smaller than the window buttons.
     const lightsPadding = w?.platform === "macos" && w.titlebar === "none" && !w.fullscreen && root?.traffic_lights
-      ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
+      ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0) - (isGlass() ? 10 : 0))
       : 10;
     const panel = find(root, "panel"), body = find(root, "panel-body");
     // The side panel stays as it is when the space changes. Herdr's tabs restores each space's own,
@@ -205,15 +205,18 @@ export default class Tabs extends View {
         else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
       };
       if (hud) return hudButton(t, `panel-${id}`, label, { on, icon: svg(icon).size(13).relative(), h: HEIGHT.control }).on_mouse_down("left", stop).on_click(toggle);
-      return h_flex().id(`panel-${id}`).h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(6)
+      return h_flex().id(`panel-${id}`).h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(isGlass() ? 2 : 6)
         .text_size(TEXT.small).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click(toggle).child(svg(icon).size(14)).child(label);
     };
     // The strip is the theme's chrome made solid: a layout's translucent chrome (netrunner's frosted glass) would show
     // whatever is on the desktop behind it, off the theme's colours.
-    return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(hud ? 6 : 3).items_center()
-      .bg(hud ? PLATE.slice(0, 7) : t.chrome.slice(0, 7)).border_b(1).border_color(hud ? t.accent + "73" : t.border)
+    // On netrunner's glass the bar is the layout's capsule: no fill or rule of its own, and light along its top.
+    const glass = isGlass();
+    return h_flex().relative().size_full().min_w(0).px(10).pl(lightsPadding).gap(hud ? 6 : 3).items_center()
+      .when(glass, (el) => el.children(sheen(14)))
+      .when(!glass, (el) => el.bg(hud ? PLATE.slice(0, 7) : t.chrome.slice(0, 7)).border_b(1).border_color(hud ? t.accent + "73" : t.border))
       .on_mouse_up("left", () => { this.pressed = null; })
       .on_scroll_wheel(e => this.wheel(e))
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(hud ? 6 : 3).overflow_x_scrollbar().track_scroll(this.scroll)

@@ -51,7 +51,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, InputState, Input } from "gpui-base";
 import { exec, home, appHome, theme, props, settings, shared, setShared, run, readTextFile, layout, window, openOverlay, notify } from "herdr";
-import { INK, isHud, spinner, display, frame, fill, caps, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
+import { INK, GLASS, isHud, isGlass, sheen, spinner, display, frame, fill, caps, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT, INSET } from "./hud.js";
 
 const SEP = "|^|";
 const AGENT_STATE = "http://127.0.0.1:4747";
@@ -68,6 +68,9 @@ const KINDS = {
   move: { label: "MOVE FAILED", tone: "ansi1", rank: 2 },
   stalled: { label: "STALLED", tone: "blocked", rank: 2 },
 };
+// The queue's order, by kind: what is waiting on you (a question or a block), then failures, stalls, due reminders, and
+// last finished turns and steps. rank says what needs you (the pulse, the count, opening the column), not the order.
+const ORDER = { input: 0, blocked: 0, error: 1, move: 1, stalled: 2, reminder: 3, done: 4, partial: 4 };
 const GENERIC = new Set(["bun", "node", "omo", "zsh", "bash", "fish", "sh", "mosh-client", "ssh"]);
 // A reply longer than this is cut: shared values are kept on disk.
 const MAX_TEXT = 20000;
@@ -149,6 +152,32 @@ function countdownOf(it) {
   return it.resumeAt > it.since ? { from: it.since, to: it.resumeAt, then: "resume", what: null } : null;
 }
 
+// Two cards in the queue's order (ORDER): among those waiting on you the one that stops waiting soonest comes first, then
+// the longest waiting; finished turns and steps go newest first, and the rest longest standing first.
+function byUrgency(a, b) {
+  const tier = ORDER[a.kind] - ORDER[b.kind];
+  if (tier) return tier;
+  if (ORDER[a.kind] === 0) {
+    const ta = countdownOf(a)?.to ?? Infinity, tb = countdownOf(b)?.to ?? Infinity;
+    if (ta !== tb) return ta - tb;
+  }
+  return ORDER[a.kind] === 4 ? b.since - a.since : a.since - b.since;
+}
+
+// Text cut at a word near n characters, with an ellipsis.
+const shorten = (s, n) => (s.length > n ? `${s.slice(0, n - 1).replace(/\s+\S*$/, "")}\u2026` : s);
+
+// A card's button on glass: squared off (a 2 px radius), 28 px tall with 12 px either side, a faint fill under a hairline,
+// or its tone's stronger fill for the card's main action (on).
+function glassButton(t, id, label, { icon = null, tone = null, on = false } = {}) {
+  const c = (tone ?? t.working).slice(0, 7);
+  return h_flex().id(id).h(HEIGHT.row).px(12).gap(8).flex_none().items_center().cursor_pointer().rounded(2)
+    .bg(on ? c + "33" : "#ffffff0f").border_1().border_color(on ? c + "8c" : GLASS.line).text_color(on ? t.foreground : c)
+    .hover((s) => s.bg(on ? c + "4d" : GLASS.hover).text_color(t.foreground))
+    .when(Boolean(icon), (el) => el.child(svg(`mods/workspace-chrome/${icon}.svg`).size(12)))
+    .child(div().text_size(TEXT.body).font_weight(600).child(label));
+}
+
 // omo-status list: pane, session, window, folder, state, since, wake-up, message. Another machine's pane
 // and session carry its name in front ("server/%3", "server/work").
 function parse(out) {
@@ -194,11 +223,11 @@ function reminderItem(r) {
 }
 
 // A long note's opening: its first paragraph, cut at a word near 280 characters. The card shows the rest on a click.
-function opening(note) {
+function opening(note, n = 280) {
   const first = note.trim().split(/\n\s*\n/)[0];
-  if (first.length <= 280) return first;
-  const cut = first.slice(0, 280), space = cut.lastIndexOf(" ");
-  return `${space > 200 ? cut.slice(0, space) : cut}\u2026`;
+  if (first.length <= n) return first;
+  const cut = first.slice(0, n), space = cut.lastIndexOf(" ");
+  return `${space > n * 0.7 ? cut.slice(0, space) : cut}\u2026`;
 }
 
 // What a reminder's plan does when you press its button, or why it couldn't be read.
@@ -446,8 +475,7 @@ export default class PriorityQueue extends View {
     }
     items.push(...(await this.readReminders()));
     const dismissed = new Set(shared("omo.queue.dismissed") ?? []);
-    const shown = items.filter((it) => !dismissed.has(it.key))
-      .sort((a, b) => KINDS[b.kind].rank - KINDS[a.kind].rank || a.since - b.since);
+    const shown = items.filter((it) => !dismissed.has(it.key)).sort(byUrgency);
     // The pane Herdr shows is in front of you: it gets no card, and won't open the column later.
     for (const it of shown) if (it.looking) this.opened.add(it.key);
     const live = shown.filter((it) => !it.looking), keys = new Set(live.map((it) => it.key));
@@ -678,8 +706,9 @@ export default class PriorityQueue extends View {
     return qs.map((q, i) => (picks[i]?.length ? `${q.header || q.question}: ${picks[i].join(", ")}` : null)).filter(Boolean).join("\n");
   }
 
-  markdown(t, id, text) {
-    const md = (key, s) => TextView.markdown(key, s).selectable().w_full().text_size(TEXT.body);
+  // tone: the prose's colour (a card's note goes quieter than its title off the HUD), else the view's own.
+  markdown(t, id, text, tone = null) {
+    const md = (key, s) => { const v = TextView.markdown(key, s).selectable().w_full().text_size(TEXT.body); return tone ? v.text_color(tone) : v; };
     const segs = this.parts(text ?? "");
     if (segs.length === 1 && segs[0].type === "md") return md(id, segs[0].text);
     return v_flex().w_full().gap(8).children(segs.map((s, i) => (s.type === "md" ? md(`${id}:${i}`, s.text) : this.diagram(t, `${id}:${i}`, s.text))));
@@ -712,7 +741,7 @@ export default class PriorityQueue extends View {
       .children((q.options ?? []).map((o, oi) => {
         const on = chosen.includes(o.label);
         return v_flex().id(`opt-${it.key}-${qi}-${oi}`).px(10).py(6).gap(2)
-          .when(!this.hud, (el) => el.border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent + "1f" : t.background))
+          .when(!this.hud, (el) => el.border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent + "1f" : t.background).when(isGlass(), (e) => e.rounded(2)))
           .when(this.hud, (el) => el.relative().children(frame(6, { bg: on ? t.accent + "1f" : t.accent + "08", line: on ? t.accent : t.accent + "4d" })))
           .when(can, (el) => el.cursor_pointer().hover((s) => (this.hud ? s.bg(t.accent + "0d") : s.border_color(t.accent + "b3").bg(t.accent + "14")))
             .on_click((_e, cx) => {
@@ -730,10 +759,12 @@ export default class PriorityQueue extends View {
   }
 
   body(t, it) {
+    // Off the HUD the target, the stall's reason and a step's or failure's message sit under the title (description).
     if (it.kind === "move") return v_flex().gap(8)
-      .child(div().text_size(TEXT.small).text_color(t.muted).child(`Target: ${it.move.to.machine}`))
-      .child(this.markdown(t, `move-${it.key}`, it.msg));
+      .when(this.hud, (el) => el.child(div().text_size(TEXT.small).text_color(t.muted).child(`Target: ${it.move.to.machine}`)))
+      .child(this.markdown(t, `move-${it.key}`, it.msg, this.hud ? null : t.muted));
     if (it.kind === "stalled") {
+      if (!this.hud) return null;
       const minutes = Math.max(0, Math.floor((Date.now() - it.stalled.since) / 60000));
       const reason = it.stalled.reason === "blocked" ? `Blocked on a question for ${minutes} min`
         : `Silent for ${(minutes / 60).toFixed(1)} h with work open`;
@@ -749,68 +780,94 @@ export default class PriorityQueue extends View {
         .children(qs.map((q, i) => this.question(t, it, q, i, qs.length)))
         .when(Boolean(answer) && (qs.length > 1 || qs[0].multiSelect) && !this.answered.has(it.key) && this.replyTo !== it.key, (el) => el.child(h_flex()
           .child((this.hud ? hudButton(t, `picks-${it.key}`, "Send answer", { on: true, h: HEIGHT.control })
+            : isGlass() ? glassButton(t, `picks-${it.key}`, "Send answer", { icon: "check", on: true })
             : div().id(`picks-${it.key}`).px(10).h(HEIGHT.control).flex().items_center().bg(t.accent).text_color(solid(t.background))
               .font_family(mono()).text_size(TEXT.meta).font_bold().cursor_pointer().hover((s) => s.opacity(0.85)).child("SEND ANSWER"))
             .tooltip(answer).on_click((_e, cx) => this.reply(it, answer, cx)))));
     }
-    if (it.kind === "blocked") return this.markdown(t, `b-${it.key}`, it.msg || "Blocked.");
+    if (it.kind === "blocked") return this.markdown(t, `b-${it.key}`, it.msg || "Blocked.", this.hud ? null : t.muted);
     const summary = it.summary || it.msg;
     const more = Boolean(it.reply) && it.reply.trim() !== summary.trim();
     const open = this.expanded.has(it.key);
     return v_flex().gap(8)
-      .when(it.kind === "partial" || it.kind === "error", (el) => el.child(div().font_family(mono()).text_size(TEXT.meta).line_height(1.4).text_color(it.kind === "error" ? t.ansi1 : t.dim).child(it.msg)))
-      .when(Boolean(summary), (el) => el.child(this.markdown(t, `${open ? "r" : "s"}-${it.key}`, open ? it.reply : summary)))
-      .when(more, (el) => el.child(div().id(`more-${it.key}`).font_family(mono()).text_size(TEXT.meta).font_bold().text_color(t.working).cursor_pointer()
-        .hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => { open ? this.expanded.delete(it.key) : this.expanded.add(it.key); cx.notify(); })
-        .child(open ? "\u25b4 SUMMARY ONLY" : "\u25be FULL REPLY")));
+      .when(this.hud && (it.kind === "partial" || it.kind === "error"), (el) => el.child(div().font_family(mono()).text_size(TEXT.meta).line_height(1.4).text_color(it.kind === "error" ? t.ansi1 : t.dim).child(it.msg)))
+      .when(Boolean(summary), (el) => el.child(this.markdown(t, `${open ? "r" : "s"}-${it.key}`, open ? it.reply : summary, this.hud ? null : t.muted)))
+      .when(more, (el) => el.child(this.moreLink(t, it, open, "FULL REPLY", "SUMMARY ONLY")));
   }
 
-  button(t, id, label, icon, tip, onClick, tone) {
+  // The link between a card's short note and its whole one: the HUD's mono capitals, else "Show full note".
+  moreLink(t, it, open, more, less) {
+    return div().id(`more-${it.key}`).cursor_pointer().text_color(t.working).hover((s) => s.text_color(t.foreground))
+      .when(this.hud, (el) => el.font_family(mono()).text_size(TEXT.meta).font_bold())
+      .when(!this.hud, (el) => el.text_size(TEXT.small).font_semibold())
+      .on_click((_e, cx) => { open ? this.expanded.delete(it.key) : this.expanded.add(it.key); cx.notify(); })
+      .child(this.hud ? (open ? `\u25b4 ${less}` : `\u25be ${more}`) : open ? "Show less \u25b4" : "Show full note \u25be");
+  }
+
+  // A card's lesser action off the HUD (a snooze, a link out): a quiet chip of its icon and label. The HUD keeps buttons.
+  chip(t, id, label, icon, tip, onClick) {
+    if (this.hud) return this.button(t, id, label, icon, tip, onClick);
+    return h_flex().id(id).h(HEIGHT.small).px(6).gap(5).flex_none().items_center().rounded(2).cursor_pointer()
+      .text_size(TEXT.small).text_color(t.dim).hover((s) => s.bg(isGlass() ? GLASS.hover : t.hover).text_color(t.foreground))
+      .tooltip(tip).on_click((_e, cx) => onClick(cx))
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(12))
+      .child(label);
+  }
+
+  // A card's button: the HUD's, glass's squared one (glassButton, a stronger fill for the card's main action, on), or a
+  // plain one.
+  button(t, id, label, icon, tip, onClick, tone, on = false) {
     if (this.hud) return hudButton(t, id, label, { tone, icon: svg(`mods/workspace-chrome/${icon}.svg`).size(12).relative() })
       .tooltip(tip).on_click((_e, cx) => onClick(cx));
+    if (isGlass()) return glassButton(t, id, label, { icon, tone, on }).tooltip(tip).on_click((_e, cx) => onClick(cx));
     return h_flex().id(id).px(8).h(HEIGHT.control).gap(6).flex_none().items_center().border_1().border_color(t.border).bg(t.background)
       .font_family(mono()).text_size(TEXT.meta).font_bold().text_color(tone ?? t.muted).cursor_pointer()
       .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip).on_click((_e, cx) => onClick(cx))
       .child(svg(`mods/workspace-chrome/${icon}.svg`).size(12))
-      .child(label);
+      .child(label.toUpperCase());
   }
 
   // A due reminder: its note (a long one's opening, the rest a click away), and what its plan does or why it couldn't
   // be read.
   reminderBody(t, it) {
-    const r = it.reminder, line = planLine(r), short = r.note ? opening(r.note) : "";
+    // Off the HUD the opening is about three lines, under a title and the reminder's due line.
+    const r = it.reminder, line = planLine(r), short = r.note ? opening(r.note, this.hud ? 280 : 180) : "";
     const open = this.expanded.has(it.key), more = Boolean(r.note) && short !== r.note.trim();
     return v_flex().gap(8)
-      .when(Boolean(r.note), (el) => el.child(this.markdown(t, `${open ? "n" : "o"}-${it.key}`, open ? r.note : short)))
-      .when(more, (el) => el.child(div().id(`more-${it.key}`).font_family(mono()).text_size(TEXT.meta).font_bold().text_color(t.working).cursor_pointer()
-        .hover((s) => s.text_color(t.foreground))
-        .on_click((_e, cx) => { open ? this.expanded.delete(it.key) : this.expanded.add(it.key); cx.notify(); })
-        .child(open ? "\u25b4 LESS" : "\u25be FULL NOTE")))
-      .when(Boolean(line), (el) => el.child(div().font_family(mono()).text_size(TEXT.meta).line_height(1.4)
+      .when(Boolean(r.note), (el) => el.child(this.markdown(t, `${open ? "n" : "o"}-${it.key}`, open ? r.note : short, this.hud ? null : t.muted)))
+      .when(more, (el) => el.child(this.moreLink(t, it, open, "FULL NOTE", "LESS")))
+      .when(Boolean(line) && this.hud, (el) => el.child(div().font_family(mono()).text_size(TEXT.meta).line_height(1.4)
         .text_color(r.plan ? t.working : t.blocked).child(line)));
   }
 
   // A reminder card's buttons: its plan's (Resume and Fresh, or Start; Start for one without a plan), the snoozes and
-  // Done, then Studio and the PRD.
+  // Done, then Studio and the PRD. Off the HUD the plan's and Done are buttons and the rest a row of quiet chips under them.
   reminderActions(t, it) {
     const r = it.reminder, p = r.plan, busy = this.working.get(it.key), st = this.status.get(it.key);
     const act = (args, doing) => (cx) => this.remind(it, args, doing, cx);
     const folder = r.start_cwd && (r.start_cwd === home() ? "~" : r.start_cwd.startsWith(`${home()}/`) ? `~${r.start_cwd.slice(home().length)}` : r.start_cwd);
-    return v_flex().gap(6).pt(2)
-      .child(h_flex().flex_wrap().gap(6).items_center()
-        .when(p?.do === "resume", (el) => el
-          .child(this.button(t, `rs-${it.key}`, "RESUME", "terminal", "Reopen the session, told why it's back, and tick the reminder off", act(["run", r.id], "Resuming")))
-          .child(this.button(t, `rf-${it.key}`, "FRESH", "plus", "Start a new session from that session's handoff, and tick the reminder off", act(["run", r.id, "--fresh"], "Starting fresh"))))
-        .when(p?.do === "start", (el) => el.child(this.button(t, `rt-${it.key}`, "START", "terminal", "Start a session on its task, and tick the reminder off", act(["run", r.id], "Starting"))))
-        .when(Boolean(folder), (el) => el.child(this.button(t, `rt-${it.key}`, "START", "terminal", `Start a session in ${folder} that helps you with it, and tick the reminder off`, act(["run", r.id], "Starting"))))
-        .child(this.button(t, `rh-${it.key}`, "IN 1H", "clock", "Snooze it: it comes back in an hour", act(["snooze", r.id, "1h"], "Snoozing")))
-        .child(this.button(t, `rm-${it.key}`, "TOMORROW", "clock", "Snooze it: it comes back at 09:00 tomorrow (Lagos time)", act(["snooze", r.id, "tomorrow"], "Snoozing")))
-        .child(this.button(t, `rd-${it.key}`, "DONE", "check", r.repeats === "none" ? "Tick it off in Studio" : "Tick it off: it moves to its next date", act(["done", r.id], "Ticking it off"), t.done))
-        .when(r.about?.type === "prd", (el) => el.child(this.button(t, `rp-${it.key}`, "PRD", "file-text", `Read the PRD: ${r.about.label ?? ""}`, (cx) => this.readPrd(it, cx))))
-        .child(this.button(t, `ro-${it.key}`, "STUDIO", "monitor", "Open the reminder in Studio", () => exec("open", [r.studio_url]).catch(() => null))))
+    const start = [
+      p?.do === "resume" && this.button(t, `rs-${it.key}`, "Resume", "terminal", "Reopen the session, told why it's back, and tick the reminder off", act(["run", r.id], "Resuming"), null, true),
+      p?.do === "resume" && this.button(t, `rf-${it.key}`, "Fresh", "plus", "Start a new session from that session's handoff, and tick the reminder off", act(["run", r.id, "--fresh"], "Starting fresh")),
+      p?.do === "start" && this.button(t, `rt-${it.key}`, "Start", "terminal", "Start a session on its task, and tick the reminder off", act(["run", r.id], "Starting"), null, true),
+      Boolean(folder) && this.button(t, `rt-${it.key}`, "Start", "terminal", `Start a session in ${folder} that helps you with it, and tick the reminder off`, act(["run", r.id], "Starting"), null, true),
+    ].filter(Boolean);
+    const snoozes = [
+      this.chip(t, `rh-${it.key}`, "In 1h", "clock", "Snooze it: it comes back in an hour", act(["snooze", r.id, "1h"], "Snoozing")),
+      this.chip(t, `rm-${it.key}`, "Tomorrow", "clock", "Snooze it: it comes back at 09:00 tomorrow (Lagos time)", act(["snooze", r.id, "tomorrow"], "Snoozing")),
+    ];
+    const done = this.button(t, `rd-${it.key}`, "Done", "check", r.repeats === "none" ? "Tick it off in Studio" : "Tick it off: it moves to its next date", act(["done", r.id], "Ticking it off"), t.done);
+    const links = [
+      r.about?.type === "prd" && this.chip(t, `rp-${it.key}`, "PRD", "file-text", `Read the PRD: ${r.about.label ?? ""}`, (cx) => this.readPrd(it, cx)),
+      this.chip(t, `ro-${it.key}`, "Studio", "monitor", "Open the reminder in Studio", () => exec("open", [r.studio_url]).catch(() => null)),
+    ].filter(Boolean);
+    const row = () => h_flex().flex_wrap().gap(6).items_center();
+    return v_flex().gap(this.hud ? 6 : 8).pt(2)
+      .when(this.hud, (el) => el.child(row().children([...start, ...snoozes, done, ...links])))
+      .when(!this.hud, (el) => el.child(row().children([...start, done]))
+        .child(h_flex().items_center().gap(2).mx(-6).children(snoozes).child(div().flex_1()).children(links)))
       .when(Boolean(busy), (el) => el.child(h_flex().gap(6).items_center().font_family(mono()).text_size(TEXT.meta).font_bold().text_color(t.working)
-        .child(this.hud ? spinner(t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
+        .child((this.hud || isGlass()) ? spinner(t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
         .child(`${busy.toUpperCase()}\u2026`)))
       .when(Boolean(st) && !busy, (el) => el.child(div().text_size(TEXT.small).line_height(1.4).text_color(t.ansi1).child(st)));
   }
@@ -858,10 +915,10 @@ export default class PriorityQueue extends View {
     const canReply = Boolean(it.sid && it.at) && it.board !== false && !held;
     const options = Boolean(it.questions?.some((q) => q.options?.length));
     return h_flex().gap(6).items_center().pt(2)
-      .when(Boolean(it.pane || it.tmux), (el) => el.child(this.button(t, `go-${it.key}`, "GO TO", "terminal", "Show this pane in Herdr", (cx) => this.goTo(it, cx))))
-      .when(it.kind !== "input" && !held && !it.stale, (el) => el.child(this.button(t, `seen-${it.key}`, "SEEN", "check",
+      .when(Boolean(it.pane || it.tmux), (el) => el.child(this.button(t, `go-${it.key}`, "Go to", "terminal", "Show this pane in Herdr", (cx) => this.goTo(it, cx))))
+      .when(it.kind !== "input" && !held && !it.stale, (el) => el.child(this.button(t, `seen-${it.key}`, "Seen", "check",
         it.pane ? "Clear it, as looking at the pane would" : "Hide it until it changes", (cx) => this.seen(it, cx), t.done)))
-      .when(canReply, (el) => el.child(this.button(t, `reply-${it.key}`, options ? "COMMENT" : "REPLY", "square-pen",
+      .when(canReply, (el) => el.child(this.button(t, `reply-${it.key}`, options ? "Comment" : "Reply", "square-pen",
         options ? "Add a comment to your picks, or type your own answer"
           : it.kind === "input" ? "Type your own answer" : "Send it a message: the next prompt, or a steer while it works", (cx) => this.openReply(it, cx))))
       .when(Boolean(it.sid) && it.board === false && !st, (el) => el.child(div().min_w(0).truncate().font_family(mono()).text_size(TEXT.meta)
@@ -876,18 +933,18 @@ export default class PriorityQueue extends View {
     return v_flex().gap(6).pt(2)
       .when(!busy, (el) => el.child(h_flex().flex_wrap().gap(6).items_center()
         .when(it.kind === "move", (row) => row
-          .when(Boolean(it.sid), (buttons) => buttons.child(this.button(t, `retry-${it.key}`, "RETRY", "terminal", "Try this move again",
+          .when(Boolean(it.sid), (buttons) => buttons.child(this.button(t, `retry-${it.key}`, "Retry", "terminal", "Try this move again",
             (cx) => this.moveCommand(it, ["move", it.sid, "--to", it.move.to.machine], null, "Retrying", cx))))
-          .child(this.button(t, `keep-${it.key}`, "KEEP ON MAC", "check", "Dismiss this move failure",
+          .child(this.button(t, `keep-${it.key}`, "Keep on Mac", "check", "Dismiss this move failure",
             (cx) => { this.unpin(it.key); this.seen(it, cx); }, t.done)))
         .when(it.kind === "stalled", (row) => row
-          .child(this.button(t, `open-${it.key}`, "OPEN", "terminal", "Show the session in Herdr", (cx) => {
+          .child(this.button(t, `open-${it.key}`, "Open", "terminal", "Show the session in Herdr", (cx) => {
             if (it.tmux) this.goTo(it, cx);
             else this.moveCommand(it, ["open", it.machine, it.sid], null, "Opening", cx);
           }))
-          .when(!held, (buttons) => buttons.child(this.button(t, `nudge-${it.key}`, "NUDGE", "square-pen", "Send continue to this session",
+          .when(!held, (buttons) => buttons.child(this.button(t, `nudge-${it.key}`, "Nudge", "square-pen", "Send continue to this session",
             (cx) => this.reply(it, "continue", cx))))
-          .child(this.button(t, `park-${it.key}`, "PARK", "check", "Park this session on its machine",
+          .child(this.button(t, `park-${it.key}`, "Park", "check", "Park this session on its machine",
             (cx) => this.moveCommand(it, ["park", it.sid], it.machine, "Parking", cx))))))
       .when(Boolean(busy), (el) => el.child(div().font_family(mono()).text_size(TEXT.meta).text_color(t.working).child(`${busy}...`)))
       .when(Boolean(st) && !held, (el) => el.child(div().text_size(TEXT.small).line_height(1.4).text_color(t.ansi1).child(st)));
@@ -943,19 +1000,21 @@ export default class PriorityQueue extends View {
 
   typeBox(t, it) {
     return h_flex().h(HEIGHT.tool).pl(10).pr(4).gap(6).items_center()
-      .when(!this.hud, (el) => el.border_1().border_color(t.accent + "b3").bg(t.background))
+      .when(!this.hud, (el) => el.border_1().border_color(t.accent + "b3").bg(t.background).when(isGlass(), (e) => e.rounded(2)))
       .when(this.hud, (el) => el.relative().children(frame(6, { bg: t.accent + "0d", line: t.accent + "b3" })))
       .child(Input.new(this.input).flex_1().h_full().text_size(TEXT.body).text_color(t.foreground))
       .child((this.hud ? hudButton(t, `send-${it.key}`, "Send", { on: true, h: HEIGHT.control })
+        : isGlass() ? glassButton(t, `send-${it.key}`, "Send", { on: true }).h(HEIGHT.control)
         : div().id(`send-${it.key}`).px(8).h(HEIGHT.control).flex().flex_none().items_center().bg(t.accent).text_color(solid(t.background))
           .font_family(mono()).text_size(TEXT.meta).font_bold().cursor_pointer().hover((s) => s.opacity(0.85)).child("SEND"))
         .on_click((_e, cx) => this.sendTyped(cx)));
   }
 
-  // A card is a block in its session's colour, as the session is in the Agents tree: a band of it across
-  // the top holding the kind in a solid chip, a lighter wash of it below, and an edge of it down the left.
-  // Without a session colour the kind's stands in. Cards that need you are outlined in the kind's colour. An
-  // answered card goes grey, with a note of the answer under a spinner, until the agent takes it (release).
+  // A card, top to bottom: a square in the session's colour, the session, the kind as a tag, how long ago, the pin and the
+  // fold, with where under it; the title and a line on what happened, two lines each at most; the note, short with a link
+  // to the whole of it; then, below the card's one hairline, its main actions as buttons and its lesser ones as quiet
+  // chips, with the reply box when open. An answered card goes grey, with a note of the answer under a spinner, until the
+  // agent takes it (release).
   card(t, it, now) {
     const kind = KINDS[it.kind], tone = t[kind.tone] ?? t.accent;
     const tint = it.session ? shared("tmux.tints")?.[it.machine ? `${it.machine}/${it.session}` : it.session] ?? null : null;
@@ -998,10 +1057,13 @@ export default class PriorityQueue extends View {
         .when(Boolean(it.session), (el) => el.child(div().min_w(0).truncate().font_family(display()).font_weight(600).text_size(TEXT.title).text_color(t.foreground).child(it.session)))
         .when(Boolean(it.machine), (el) => el.child(caps(it.machine, TEXT.body).flex_none().text_color(REMOTE)))
         .child(div().flex_1())
-        .child(this.pinButton(t, it)))
+        .child(this.pinButton(t, it))
+        .child(this.foldButton(t, it)))
       .child(h_flex().items_stretch()
         .child(div().w(3).mb(C).flex_none().bg(sent ? band + "66" : band))
-        .child(this.inside(t, it, now, title, where, sent)));
+        .child(this.folded.has(it.key)
+          ? div().flex_1().min_w(0).px(12).pt(8).pb(C).truncate().font_family(display()).font_weight(600).text_size(TEXT.title).text_color(t.foreground).child(title)
+          : this.inside(t, it, now, title, where, sent)));
   }
 
   // When the card joined the queue, as a date and time of day, then how long ago.
@@ -1055,6 +1117,22 @@ export default class PriorityQueue extends View {
       .child(svg("mods/workspace-chrome/pin.svg").size(12).text_color(on ? t.accent : t.dim));
   }
 
+  // The chevron at the end of a card's header: folds the card to its header and title, or opens it again. Folds are kept
+  // like the pins (shared omo.queue.folded), for the cards still in the queue.
+  foldButton(t, it) {
+    const folded = this.folded.has(it.key);
+    return div().id(`fold-${it.key}`).size(20).flex().flex_none().items_center().justify_center().cursor_pointer()
+      .when(!this.hud, (el) => el.rounded(4)).hover((s) => s.bg(t.hover))
+      .tooltip(folded ? "Expand the card" : "Collapse the card to its title")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        const next = new Set([...this.folded].filter((k) => this.keys.has(k)));
+        if (folded) next.delete(it.key); else next.add(it.key);
+        setShared("omo.queue.folded", [...next]);
+      })
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(12).text_color(t.dim));
+  }
+
   // The line over the pinned cards.
   pinRule(t, n) {
     return h_flex().id("pinned-rule").flex_none().gap(8).items_center().pt(4)
@@ -1069,7 +1147,8 @@ export default class PriorityQueue extends View {
   // another machine's name.
   inside(t, it, now, title, where, sent) {
     const c = this.countdownFor(it);
-    return v_flex().flex_1().min_w(0).px(12).py(10).gap(8)
+    const glass = isGlass();
+    return v_flex().flex_1().min_w(0).px(glass ? 16 : 12).py(glass ? 14 : 10).gap(8)
       .when(Boolean(c), (el) => el.child(this.countdown(t, it, c, now)))
       .when(Boolean(sent), (el) => el.child(this.heldNote(t, it, sent, now)))
       .child(v_flex().gap(8).when(Boolean(sent), (el) => el.opacity(0.45))
@@ -1097,15 +1176,17 @@ export default class PriorityQueue extends View {
     this.hud = isHud();
     const data = shared("omo.queue");
     this.pinned = new Set((shared("omo.queue.pinned") ?? []).map((p) => p.key));
-    // Cards you answered go below the ones still waiting on you, and pinned ones below those. A card you unpinned that
-    // its pane no longer has goes at once.
-    const group = (it) => (this.pinned.has(it.key) ? 2 : this.answered.has(it.key) ? 1 : 0);
+    // Pinned cards go first, then the ones still waiting on you in the queue's order (byUrgency), then the ones you
+    // answered. A card you unpinned that its pane no longer has goes at once.
+    const group = (it) => (this.pinned.has(it.key) ? 0 : this.answered.has(it.key) ? 2 : 1);
     const items = (data?.items ?? []).filter((it) => !it.stale || this.pinned.has(it.key)).sort((a, b) => group(a) - group(b));
+    this.keys = new Set(items.map((it) => it.key));
+    this.folded = new Set(shared("omo.queue.folded") ?? []);
     this.release(items, cx);
     this.wantDiagrams(items, cx);
     const now = Date.now();
-    const held = items.filter((it) => group(it) === 1).length, pins = items.filter((it) => group(it) === 2).length;
-    const needs = items.filter((it) => group(it) === 0 && KINDS[it.kind].rank === 2).length, finished = items.length - needs - held - pins;
+    const held = items.filter((it) => group(it) === 2).length, pins = items.filter((it) => group(it) === 0).length;
+    const needs = items.filter((it) => group(it) === 1 && KINDS[it.kind].rank === 2).length, finished = items.length - needs - held - pins;
     // The column redraws each second while a card counts down, and the soonest countdown goes on the line under the title.
     const clocks = items.map((it) => this.countdownFor(it)).filter(Boolean);
     this.ticking = clocks.length > 0;
@@ -1113,11 +1194,18 @@ export default class PriorityQueue extends View {
     const count = [needs ? `${needs} need${needs === 1 ? "s" : ""} you` : null,
       next ? `${FUSE[next.then].label.toLowerCase()} ${clock(next.to - now)}` : null, finished ? `${finished} finished` : null, held ? `${held} answered` : null,
       pins ? `${pins} pinned` : null].filter(Boolean).join(" \u00b7 ");
-    return v_flex().id("priority-queue").size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden().bg(t.background).border_1()
-      .border_color(needs ? t.accent + "99" : this.hud ? t.accent + "4d" : t.border).text_size(TEXT.body).text_color(t.foreground)
+    // On netrunner's glass the layout's square panel frames it, in line with the terminal's pane, and the count in its
+    // header says what needs you.
+    const glass = isGlass();
+    return v_flex().id("priority-queue").relative().size_full().min_h(0).rounded(this.hud || glass ? 0 : 10).overflow_hidden().bg(t.background).border_1()
+      .when(glass, (el) => el.children(sheen(18)))
+      .border_color(glass ? "#00000000" : needs ? t.accent + "99" : this.hud ? t.accent + "4d" : t.border).text_size(TEXT.body).text_color(t.foreground)
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 4) { this.width = size.width; cx.notify(); } })
-      .child(h_flex().h(3).flex_none().children(steps(t.accent.slice(0, 7), t.working.slice(0, 7), 16)))
-      .child(h_flex().h(HEIGHT.bar).flex_none().px(16).gap(10).items_center().border_b(1).border_color(t.border)
+      // The pink-to-cyan strip, whose square ends would poke out of glass's rounded corners: there the light along the
+      // top edge stands in.
+      .when(!glass, (el) => el.child(h_flex().h(3).flex_none().children(steps(t.accent.slice(0, 7), t.working.slice(0, 7), 16))))
+      // On glass the header is as tall again as the card's inset, so its two lines sit as far down as in.
+      .child(h_flex().h(glass ? HEIGHT.bar + INSET.card : HEIGHT.bar).flex_none().px(glass ? INSET.card : 16).gap(10).items_center().border_b(1).border_color(t.border)
         .when(this.hud, (el) => el.child(v_flex().gap(4).min_w(0).child(hudTitle(t, "Priority queue", TEXT.display))
           .child(caps(count || "all clear", TEXT.body).pl(12).text_color(needs ? t.accent : t.dim))))
         .when(!this.hud, (el) => el.child(h_flex().h(22).gap(4).flex_none().items_end().child(div().w(3).h(22).bg(t.accent)).child(div().w(3).h(13).bg(t.working)))
@@ -1128,14 +1216,17 @@ export default class PriorityQueue extends View {
         .child(div().id("queue-hide").size(24).flex().flex_none().items_center().justify_center().rounded(4).cursor_pointer()
           .hover((s) => s.bg(t.hover)).tooltip("Hide (\u2318\u21e7J)").on_click(() => run("layout.hide", { id: "queue" }))
           .child(svg("mods/workspace-chrome/x.svg").size(13).text_color(t.dim))))
-      .when(Boolean(data?.problem), (el) => el.child(div().mx(10).mt(10).px(10).py(8).border_1().border_color(t.blocked + "66").bg(t.blocked + "14")
+      .when(Boolean(data?.problem), (el) => el.child(div().mx(glass ? 12 : 10).mt(glass ? 12 : 10).px(10).py(8).border_1().border_color(t.blocked + "66").bg(t.blocked + "14")
         .text_size(TEXT.small).line_height(1.4).text_color(t.blocked).child(data.problem)))
       .when(items.length === 0, (el) => el.child(v_flex().flex_1().items_center().justify_center().gap(8).px(24)
         .child(svg("mods/workspace-chrome/circle-check.svg").size(22).text_color(t.done))
         .child(div().text_size(TEXT.body).text_color(t.muted).child("Nothing needs you."))
         .child(div().text_size(TEXT.small).text_center().text_color(t.dim).child("This column opens when an agent asks you something, fails or finishes, or a Studio reminder falls due."))))
-      .when(items.length > 0, (el) => el.child(v_flex().id("queue-list").flex_1().min_h(0).px(10).py(10).gap(10).overflow_y_scrollbar()
-        .children(items.flatMap((it, i) => (group(it) === 2 && (i === 0 || group(items[i - 1]) !== 2)
-          ? [this.pinRule(t, pins), this.card(t, it, now)] : [this.card(t, it, now)])))));
+      // On glass the list scrolls inside a frame 12 px in, so cards clip short of the rounded corners, with an 8 px lane
+      // for the scrollbar on the right.
+      .when(items.length > 0, (el) => el.child(v_flex().flex_1().min_h(0).when(glass, (f) => f.pt(12).pb(12).pl(12).pr(4))
+        .child(v_flex().id("queue-list").flex_1().min_h(0).when(glass, (l) => l.pr(8)).when(!glass, (l) => l.px(10).py(10)).gap(10).overflow_y_scrollbar()
+          .children(items.flatMap((it, i) => (i === 0 && group(it) === 0
+            ? [this.pinRule(t, pins), this.card(t, it, now)] : [this.card(t, it, now)]))))));
   }
 }

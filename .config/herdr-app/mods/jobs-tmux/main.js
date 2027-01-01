@@ -16,7 +16,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, home, shared, setShared, theme, props, focused, watchFolder } from "herdr";
-import { INK, isHud, spinner, mono, display, fill, caps, readout, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
+import { isGlass, INK, isHud, spinner, mono, display, fill, caps, readout, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
 
 const SEP = "|^|";
 // The remote servers' Cyberpunk yellow, as in the Agents tree.
@@ -225,7 +225,7 @@ export default class Jobs extends View {
       return div().size(10).mx(1).flex_none().rounded(this.hud ? 0 : 5).border(1.5).border_color(t.working).flex().items_center().justify_center()
         .loop("opacity", { from: 0.45, to: 1, period: PERIOD.slow }).child(div().size(3).rounded(this.hud ? 0 : 2).bg(t.working));
     }
-    if (kind === "command") return this.hud ? spinner(t.working, 12, PERIOD.slow).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.slow);
+    if (kind === "command") return (this.hud || isGlass()) ? spinner(t.working, 12, PERIOD.slow).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.slow);
     if (kind === "cell") return icon("square", t.working);
     if (kind === "child") return icon("layers", t.ansi5);
     if (kind === "wakeup") return icon("clock", t.ansi5);
@@ -349,7 +349,7 @@ export default class Jobs extends View {
     const empty = !data ? "Reading omo-status…" : data.problem ?? this.showProblem
       ?? (this.scope === "here" ? (cur?.session ? `No background jobs in ${cur.session}.` : "Focus a tmux client to see the jobs of its session.") : "No background jobs.");
     const jobsText = `${shown.length} job${shown.length === 1 ? "" : "s"}`;
-    return v_flex().id("jobs").size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(this.hud ? t.accent + "4d" : t.border).text_color(t.foreground).text_size(TEXT.body)
+    return v_flex().id("jobs").size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(this.hud ? t.accent + "4d" : isGlass() ? "#00000000" : t.border).text_color(t.foreground).text_size(TEXT.body)
       .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? t.accent + "33" : t.border)
         .when(!this.hud, (el) => el.child(div().font_semibold().child("Jobs")).child(this.badge(t, jobsText)))
         .when(this.hud, (el) => el.child(hudTitle(t, "Jobs", TEXT.display)).child(div().id("jobs-count").tooltip(jobsText).child(readout(t, shown.length))))

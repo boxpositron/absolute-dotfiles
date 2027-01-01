@@ -8,7 +8,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec } from "herdr";
-import { modalFrame, caps, mono, TEXT, HEIGHT } from "./hud.js";
+import { modalFrame, caps, mono, isGlass, GLASS, TEXT, HEIGHT } from "./hud.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -120,11 +120,13 @@ export default class Menu extends View {
     else run(it[1], it[2]);
   }
 
-  // A row: its icon, label and shortcut. The pink wash and left edge follow the hovered row, else the selected one.
+  // A row: its icon, label and shortcut. The pink wash and left edge follow the hovered row, else the selected one; on
+  // netrunner's glass, a soft rounded highlight.
   row(t, it, i, hot) {
     const bad = it[1].endsWith(".close") || (it[1] === "worktree" && it[2].action === "remove");
     const tone = bad ? t.ansi1 : t.foreground;
     const parked = it[1] === "terminal.park";
+    const glass = isGlass();
     return h_flex()
       .id(`mi-${i}`)
       .relative()
@@ -135,14 +137,15 @@ export default class Menu extends View {
       .justify_between()
       .text_color(tone)
       .cursor_pointer()
-      .when(hot, (el) => el.bg(t.accent + "26").child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)))
+      .when(hot && glass, (el) => el.rounded(8).bg(GLASS.hover))
+      .when(hot && !glass, (el) => el.bg(t.accent + "26").child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)))
       .on_hover((hovered, cx) => {
         if (hovered) this.hover = i;
         else if (this.hover === i) this.hover = null;
         cx.notify();
       })
       .on_click((_e, cx) => this.choose(i, cx))
-      .child(svg(menuIcon(it[1])).size(14).flex_none().text_color(bad ? t.ansi1 : hot ? t.accent : t.muted))
+      .child(svg(menuIcon(it[1])).size(14).flex_none().text_color(bad ? t.ansi1 : hot ? (glass ? t.foreground : t.accent) : t.muted))
       // "Send back to <name>" keeps the terminal's own name in its own case.
       .child(parked
         ? h_flex().flex_1().min_w(0).gap(6).items_center().overflow_hidden()
@@ -177,7 +180,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(8).my(4).h(1).bg(t.accent + "59")))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(8).my(4).h(1).bg(isGlass() ? GLASS.line : t.accent + "59")))
             .child(this.row(t, it, i, i === (this.hover ?? this.at)))),
       );
   }

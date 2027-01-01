@@ -22,7 +22,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, Input, InputState, Editor, EditorState } from "gpui-base";
 import { exec, hc, home, theme, props, shared, setShared, settings, run, layout, terminals, openOverlay, closeOverlay, notify, nextCommand, checking, playSound } from "herdr";
-import { isHud, mono, display, frame, caps, readout, spinner, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
+import { isGlass, isHud, mono, display, frame, caps, readout, spinner, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
 
 const AGENT_STATE = "http://127.0.0.1:4747";
 const POLL = 3000;
@@ -361,7 +361,7 @@ export default class Requests extends View {
     return v_flex().id(`fuse-${r.id}`).gap(6)
       .child(h_flex().gap(6).items_center()
         .child(pending ? svg("mods/workspace-chrome/clock.svg").size(12).flex_none().text_color(tone)
-          : this.hud ? spinner(tone, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(tone).spin(PERIOD.quick))
+          : (this.hud || isGlass()) ? spinner(tone, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(tone).spin(PERIOD.quick))
         .child(this.label(t, label, tone, 11.5))
         .when(pending, (el) => el.child(div().flex_none().font_family(mono()).text_size(TEXT.body).font_bold().text_color(tone)
           .when(left > 0 && left <= 60000, (e) => e.loop("opacity", { from: 0.35, to: 1, period: PERIOD.quick }))
@@ -504,7 +504,7 @@ export default class Requests extends View {
           FINAL.has(r.state) ? "Open its output full screen" : "Watch it run, full screen", (cx) => this.full(r, cx), { icon: "monitor", on: !FINAL.has(r.state) })))
         .when(r.state === "approved", (e) => e.child(this.button(t, `cancel-${r.id}`, "Cancel", "Stop it before the relay takes it", (cx) => this.settleRequest(r, "cancel", null, cx), { tone: t.ansi1, icon: "x" })))))
       .when(Boolean(busy), (el) => el.child(h_flex().gap(6).items_center()
-        .child(this.hud ? spinner(t.working, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
+        .child((this.hud || isGlass()) ? spinner(t.working, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
         .child(this.label(t, `${busy}\u2026`, t.working))))
       .when(Boolean(st) && !busy, (el) => el.child(div().text_size(TEXT.small).text_color(t.ansi1).child(st)));
   }
@@ -597,8 +597,8 @@ export default class Requests extends View {
     this.ticking = pending.length + active.length + grants.length > 0;
     const anything = pending.length + active.length + grants.length + earlier.length > 0;
     const status = data?.problem ? ["Offline", t.ansi1] : data?.loaded ? ["Live", t.done] : ["Connecting", t.muted];
-    return v_flex().id("requests").track_focus(this.handle).size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden()
-      .bg(t.background).border_1().border_color(pending.length ? tint(t.blocked, "99") : this.hud ? tint(t.accent, "4d") : t.border).text_color(t.foreground).text_size(TEXT.body)
+    return v_flex().id("requests").track_focus(this.handle).size_full().min_h(0).rounded(this.hud ? 0 : isGlass() ? 6 : 10).overflow_hidden()
+      .bg(t.background).border_1().border_color(pending.length ? tint(t.blocked, "99") : this.hud ? tint(t.accent, "4d") : isGlass() ? "#00000000" : t.border).text_color(t.foreground).text_size(TEXT.body)
       .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? tint(t.accent, "33") : t.border)
         .child(this.hud ? hudTitle(t, "Requests", TEXT.display) : div().font_semibold().child("Requests"))
         .when(pending.length > 0, (el) => el.child(h_flex().id("pending").tooltip(`${pending.length} waiting for you`)

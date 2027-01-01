@@ -12,7 +12,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
 import { exec, home, shared, setShared, theme, nextCommand, props } from "herdr";
-import { isHud, display, mono, frame, caps, readout, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
+import { isGlass, isHud, display, mono, frame, caps, readout, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
 
 function target() {
   const w = shared("tmux.where");
@@ -161,7 +161,7 @@ export default class Mcp extends View {
     const trustNote = d && (d.trust === "no" || d.trust === "ask")
       ? `This project isn't trusted${d.trust === "ask" ? " yet" : ""}, so its .omo/mcp.json is skipped${d.blocked.length ? `: ${d.blocked.join(", ")}` : ""}.` : null;
     return v_flex().id("mcp").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(TEXT.body)
-      .when(!hud, (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .when(!hud && !isGlass(), (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .when(hud, (el) => el.relative().children(frame(10, { line: t.accent + "4d" })))
       .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(hud ? t.accent + "33" : t.border)
         .child(hud ? hudTitle(t, "MCP", TEXT.display) : div().font_semibold().child("MCP"))

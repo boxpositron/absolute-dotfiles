@@ -16,7 +16,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, home, shared, setShared, theme, props, focused, checking, openOverlay, nextCommand } from "herdr";
-import { INK, isHud, display, frame, caps, readout, button as hudButton, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
+import { isGlass, INK, isHud, display, frame, caps, readout, button as hudButton, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
 
 const GENERIC = new Set(["bun", "node", "omo", "zsh", "bash", "fish", "sh", "mosh-client", "ssh"]);
 const studioPrds = () => `${home()}/.local/bin/studio-prds`;
@@ -306,7 +306,7 @@ export default class Prds extends View {
     const empty = !shared_ ? "Reading studio-prds\u2026"
       : this.scope === "here" ? (session ? `No omo pane in ${session} is working on a PRD.` : "Focus a tmux pane running omo to see its PRD.")
       : "No omo pane is bound to a task that belongs to a PRD. Agents bind with omo-work bind <task>.";
-    return v_flex().id("prds").size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(this.hud ? t.accent + "4d" : t.border).text_color(t.foreground).text_size(TEXT.body)
+    return v_flex().id("prds").size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(this.hud ? t.accent + "4d" : isGlass() ? "#00000000" : t.border).text_color(t.foreground).text_size(TEXT.body)
       .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? t.accent + "33" : t.border)
         .child(this.hud ? hudTitle(t, "PRDs", TEXT.display) : div().font_semibold().child("PRDs"))
         .child(this.hud ? readout(t, prds.length) : this.badge(t, `${prds.length} PRD${prds.length === 1 ? "" : "s"}`))

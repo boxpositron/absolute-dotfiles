@@ -13,7 +13,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, shared, run, notify, nextCommand, terminals } from "herdr";
-import { INK, isHud, mono, display, caps, readout, button as hudButton, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
+import { isGlass, INK, isHud, mono, display, caps, readout, button as hudButton, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
 
 function location() {
   const space = spaces().find((s) => s.active), f = focused();
@@ -385,7 +385,7 @@ export default class Changes extends View {
     // netrunner's HUD: the views are buttons (the shown one yellow), the count a readout, a status letter a square tone block.
     const hot = hud ? t.accent + "1f" : t.selected, warm = hud ? t.accent + "0d" : t.hover;
     const num = (color, text) => div().text_size(TEXT.meta).text_color(color).when(hud, (e) => e.font_family(mono()).font_weight(700)).child(text);
-    return v_flex().id("changes").size_full().min_h(0).rounded(hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(hud ? t.accent + "4d" : t.border).text_color(t.foreground).text_size(TEXT.body)
+    return v_flex().id("changes").size_full().min_h(0).rounded(hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(hud ? t.accent + "4d" : isGlass() ? "#00000000" : t.border).text_color(t.foreground).text_size(TEXT.body)
       .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(hud ? t.accent + "33" : t.border)
         .child(hud ? hudTitle(t, "Changes", TEXT.display) : div().font_semibold().child("Changes"))
         .child(hud ? readout(t, count) : div().px(6).py(1).flex_none().rounded(4).border_1().border_color(t.border).text_size(TEXT.caption).text_color(t.muted).child(`${count} ${commits ? "commit" : "file"}${count === 1 ? "" : "s"}`))

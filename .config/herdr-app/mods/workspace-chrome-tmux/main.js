@@ -2,8 +2,11 @@
 // Icons stay the shipped mod's: Herdr loads no images through the dotfiles link.
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, props, window, updates, layout } from "herdr";
-import { isHud, frame, caps, TEXT, HEIGHT } from "./hud.js";
+import { theme, run, props, window, updates, layout, settings } from "herdr";
+import { isHud, isGlass, sheen, frame, caps, TEXT, HEIGHT, INSET } from "./hud.js";
+
+// On netrunner's glass the sidebar is the layout's glass card: the header, footer and rail add no fill of their own.
+const chrome = (t) => (isGlass() ? "#00000000" : t.chrome);
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -42,7 +45,9 @@ export default class WorkspaceChrome extends View {
         .on_click(action).child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).when(hud, el => el.text_color(t.working)))
         .when(!collapsed, el => el.child(hud ? caps(label, TEXT.name) : label));
       const ready = div().size(6).when(!hud, el => el.rounded_full()).bg(t.accent);
-      return v_flex().size_full().bg(t.chrome).border_t(1).border_color(hud ? t.accent + "59" : t.border).px(8).pt(4).pb(8).text_size(TEXT.body)
+      return v_flex().size_full().bg(chrome(t)).border_t(1).border_color(hud ? t.accent + "59" : isGlass() ? "#ffffff14" : t.border).text_size(TEXT.body)
+        // On glass the rows' 8 px of their own put the icons at the card's inset, and their rounded hover sits concentric.
+        .when(!isGlass(), el => el.px(8).pt(4).pb(8)).when(isGlass(), el => el.px(INSET.card - 8).pt(4).pb(12))
         .when(collapsed, el => el.px(0).items_center())
         .child(row("settings", "settings", "Settings", false, () => run("app.settings"))
           .when(Boolean(updates().app.ready), el => el.child(collapsed ? ready.absolute().top(5).right(6) : ready)))
@@ -51,10 +56,14 @@ export default class WorkspaceChrome extends View {
           .when(collapsed, el => el.child(div().absolute().right(5).bottom(3).size(11).rounded(hud ? 0 : 6).bg(t.chrome).flex().items_center()
             .justify_center().child(svg("mods/workspace-chrome/plus.svg").size(8)))));
     }
-    // Search and the sidebar toggle stay at the top either way. On the macOS rail the traffic lights fill the row's first
-    // 46 px, so the row grows to hold them underneath (a drag can make the rail too, so this is checked on each render).
-    const tall = collapsed && window()?.platform === "macos" && !window()?.fullscreen;
-    const want = tall ? 78 : 46;
+    // Search and the sidebar toggle stay at the top either way. netrunner puts the macOS window buttons at traffic_lights
+    // [30, 24], level with the logo and name in the 46 px row on glass, whose card starts 10 px in. The HUD's sidebar
+    // starts at the window's edge, so its row is 56 px with its content 10 px down to line up with them. On the macOS
+    // rail the buttons fill the row's top, so the row grows to hold search and the toggle underneath (a drag can make
+    // the rail too, so this is checked on each render).
+    const lit = window()?.platform === "macos" && !window()?.fullscreen;
+    const tall = collapsed && lit;
+    const want = tall ? 78 : lit && hud ? 56 : 46;
     if (!props()?.overlay && Math.round(find(layout(), "brand")?.size?.px ?? want) !== want && this.asked !== want) {
       this.asked = want;
       run("layout.resize", { id: "brand", px: want });
@@ -66,12 +75,16 @@ export default class WorkspaceChrome extends View {
     if (collapsed) {
       // The 44 px rail off macOS has room for the toggle only.
       const roomy = (find(layout(), "sidebar")?.size?.px ?? 0) >= 60;
-      return v_flex().size_full().bg(t.chrome).items_center().when(tall, el => el.justify_end().pb(8)).when(!tall, el => el.justify_center())
+      return v_flex().size_full().bg(chrome(t)).items_center().when(tall, el => el.justify_end().pb(8)).when(!tall, el => el.justify_center())
         .child(h_flex().gap(4).items_center().when(roomy, el => el.child(search)).child(toggle));
     }
-    return h_flex().size_full().bg(t.chrome).pl(16).pr(10).gap(hud ? 6 : 4).items_center().text_size(TEXT.name)
+    // On glass the buttons' 6 px of their own put their icons at the card's inset.
+    return h_flex().relative().size_full().bg(chrome(t)).pl(16).pr(10).gap(hud ? 6 : 4).items_center().text_size(TEXT.name)
+      .when(isGlass(), el => el.pl(INSET.card).pr(INSET.card - 6).children(sheen(18)))
       .when(hud, el => el.border_b(1).border_color(t.accent + "59"))
-      .when(window()?.platform === "macos" && !window()?.fullscreen, el => el.pl(76))
+      // The brand starts 12 px after the 52 px of buttons, whose place is in window px, which don't zoom (less the glass
+      // card's 10 px margin).
+      .when(lit, el => el.pl(((layout()?.traffic_lights?.[0] ?? 12) + 64) / settings().zoom - (isGlass() ? 10 : 0)).when(hud, e => e.pt(10)))
       .child(h_flex().flex_1().gap(8).items_center().child(image("frame/welcome/herdr.png").size(20).rounded(hud ? 0 : 5))
         .child(hud ? caps("Herdr", TEXT.display, 700).text_color(t.accent) : div().font_semibold().text_color(t.foreground).child("Herdr")))
       .child(search)

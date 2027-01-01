@@ -515,9 +515,40 @@
   },
   "titlebar": "none",
   "traffic_lights": [
-    12,
-    16
+    30,
+    24
   ],
   "terminal_menu": "menu-tmux",
-  "toast": "toast-tmux"
+  "toast": "toast-tmux",
+  "options": {
+    "look": {
+      "kind": "choice",
+      "label": "Look",
+      "description": "The Cyberpunk HUD, or liquid glass: rounded glass panels floating over the blurred desktop, lit from the top with a light rim, and the panels in Herdr's plain look.",
+      "default": "hud",
+      "choices": [
+        { "value": "hud", "label": "Cyberpunk HUD" },
+        { "value": "glass", "label": "Liquid glass" }
+      ],
+      "set": {
+        "glass": {
+          "root": { "background": { "gradient": ["#0b1030a6", "#030409c7"], "angle": 160 }, "divider": null, "padding": 10, "gap": 10, "terminal_padding": [20, 16] },
+          "sidebar": { "background": { "gradient": ["#222b56bd", "#080b1aad"], "angle": 180 }, "border": { "width": 1, "color": "#ffffff2b" }, "radius": 18, "shadow": "lg" },
+          "tabs": { "background": { "gradient": ["#222b56bd", "#080b1aad"], "angle": 180 }, "border": { "width": 1, "color": "#ffffff2b" }, "radius": 0, "shadow": "md" },
+          "work-body": { "padding": [10, 0], "gap": 10 },
+          "main": { "content": { "pane": { "background": "#0d1226b3", "border": null, "focus": null, "radius": 0, "gap": 10 } } },
+          "right": { "gap": 10 },
+          "panel": { "gap": 10 },
+          "queue-bar": { "background": { "gradient": ["#222b56bd", "#080b1aad"], "angle": 180 }, "border": { "width": 1, "color": "#ffffff2b" }, "radius": 0, "shadow": "md" },
+          "queue": { "background": { "gradient": ["#222b56bd", "#080b1aad"], "angle": 180 }, "border": { "width": 1, "color": "#ffffff2b" }, "radius": 0, "shadow": "lg" },
+          "panel-bar": { "background": { "gradient": ["#222b56bd", "#080b1aad"], "angle": 180 }, "border": { "width": 1, "color": "#ffffff2b" }, "radius": 0, "shadow": "md" },
+          "panel-context": { "background": { "gradient": ["#222b56bd", "#080b1aad"], "angle": 180 }, "border": { "width": 1, "color": "#ffffff2b" }, "radius": 0, "shadow": "lg" },
+          "panel-body": { "background": { "gradient": ["#222b56bd", "#080b1aad"], "angle": 180 }, "border": { "width": 1, "color": "#ffffff2b" }, "radius": 0, "shadow": "lg", "padding": 8 },
+          "files-preview": { "border": { "width": 1, "color": "#ffffff2b" }, "radius": 6 },
+          "files-edit": { "border": { "width": 1, "color": "#ffffff2b" }, "radius": 6, "padding": 0 },
+          "status-row": { "background": { "gradient": ["#222b56bd", "#080b1aad"], "angle": 180 }, "border": { "width": 1, "color": "#ffffff2b" }, "radius": 0, "shadow": "md" }
+        }
+      }
+    }
+  }
 }

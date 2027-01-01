@@ -15,7 +15,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView, ScrollHandle } from "gpui-base";
 import { exec, home, theme, props, shared, setShared, settings, checking, readTextFile, nextCommand, notify, layout, run } from "herdr";
-import { INK, isHud, display, mono, frame, caps, readout, spinner, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
+import { isGlass, INK, isHud, display, mono, frame, caps, readout, spinner, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
 import { Companions } from "./companions.js";
 
 // Messages read at the start, and kept.
@@ -491,7 +491,7 @@ export default class Alfred extends View {
       .when(this.hud, (el) => el.relative().children(frame(5, { line: tint(t.dim, "66") })))
       .when(!this.hud, (el) => el.rounded(5).border_1().border_color(t.border))
       .child((this.hud ? caps(text, TEXT.small, 700) : div().text_size(TEXT.small).child(text)).relative());
-    const icon = busy ? (this.hud ? spinner(color, 11) : svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(color).spin(PERIOD.quick)) : null;
+    const icon = busy ? ((this.hud || isGlass()) ? spinner(color, 11) : svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(color).spin(PERIOD.quick)) : null;
     if (this.hud) return hudButton(t, id, text, { on, tone: color, icon });
     return h_flex().id(id).h(HEIGHT.control).px(8).gap(6).flex_none().items_center().rounded(5).cursor_pointer()
       .when(on, (el) => el.bg(t.accent).text_color(solid(t.background)).hover((s) => s.opacity(0.85)))
@@ -565,13 +565,13 @@ export default class Alfred extends View {
         .when(!this.hud, (el) => el.rounded(8).border_1().border_color(tint(t.accent, "40")))
         .child(h_flex().relative().gap(6).items_center()
           .child(this.label(t, "Sending", t.muted))
-          .child(this.hud ? spinner(t.muted, 11) : svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.muted).spin(PERIOD.quick)))
+          .child((this.hud || isGlass()) ? spinner(t.muted, 11) : svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.muted).spin(PERIOD.quick)))
         .child(div().relative().text_size(TEXT.body).text_color(t.muted).child(o.text)));
   }
 
   typingRow(t) {
     return h_flex().id("typing").gap(8).px(4).py(2).items_center()
-      .child(this.hud ? spinner(t.working, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
+      .child((this.hud || isGlass()) ? spinner(t.working, 12) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick))
       .child(this.label(t, "Alfred is working", t.working, 11.5));
   }
 
@@ -585,7 +585,7 @@ export default class Alfred extends View {
       .child(div().size(36).flex().items_center().justify_center()
         .when(this.hud, (el) => el.relative().children(frame(8, { bg: tint(tone, "14"), line: tint(tone, "99") })))
         .when(!this.hud, (el) => el.rounded(18).border_1().border_color(tint(tone, "99")).bg(tint(tone, "14")))
-        .child(!problem && !this.feed.loaded ? (this.hud ? spinner(tone, 16) : svg("mods/workspace-chrome/spinner.svg").size(16).text_color(tone).spin(PERIOD.quick))
+        .child(!problem && !this.feed.loaded ? ((this.hud || isGlass()) ? spinner(tone, 16) : svg("mods/workspace-chrome/spinner.svg").size(16).text_color(tone).spin(PERIOD.quick))
           : div().relative().text_size(TEXT.title).text_color(tone).child(problem ? "!" : "\u2026")))
       .child(this.hud ? caps(title, TEXT.title, 700).text_color(tone) : div().font_semibold().text_color(tone).child(title))
       .child(div().text_size(TEXT.small).text_color(t.muted).text_center().child(body))

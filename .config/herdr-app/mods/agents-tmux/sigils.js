@@ -2,8 +2,9 @@
 // polygon, {l} a 2-unit line, closed when c), drawn with GPUI paths since Herdr loads no image through the dotfiles link,
 // on a cut-corner tile in the space's colour: neon on the plate, or solid with a dark glyph for the space you are in. A
 // scanline sweeps it while an agent there works (slower in the background); it pulses in an outline while one needs you.
+// On netrunner's glass the tile is rounded, tinted with the colour (solid for the space you are in) under a rim of it.
 import { div, PathBuilder } from "gpui-kit";
-import { INK, PLATE, layer, fill, outline, cut, PERIOD } from "./hud.js";
+import { INK, PLATE, layer, fill, outline, cut, isGlass, PERIOD } from "./hud.js";
 
 export const GLYPHS = {
   visor: [{ l: [[12,2],[21,7],[21,17],[12,22],[3,17],[3,7]], c: 1 }, { f: [[6,10.5],[18,10.5],[18,13.5],[6,13.5]] }],
@@ -49,14 +50,17 @@ export function sigil(t, name, tint, size, { on = false, state = null, ink: glyp
   const ink = glyph ?? (on ? INK : tint);
   const scan = state === "working" || state === "background";
   const alarm = state === "input" ? t.accent : state === "error" ? t.ansi1 : state === "blocked" ? t.blocked : null;
-  return div().relative().size(size).flex_none().overflow_hidden()
-    .child(fill([cut(size, size, c)], on ? tint : PLATE.slice(0, 7)))
-    .when(!on, (el) => el.child(fill([cut(size, size, c)], tint + "24")).child(outline(cut(size, size, c, 0.5), tint)))
+  const glass = isGlass(), r = Math.round(size * 0.3);
+  return div().relative().size(size).flex_none().overflow_hidden().when(glass, (el) => el.rounded(r))
+    .when(glass, (el) => el.child(div().absolute().top(0).left(0).size_full().rounded(r).bg(on ? tint : tint.slice(0, 7) + "33").border_1().border_color(on ? tint : tint.slice(0, 7) + "99")))
+    .when(!glass, (el) => el.child(fill([cut(size, size, c)], on ? tint : PLATE.slice(0, 7))))
+    .when(!glass && !on, (el) => el.child(fill([cut(size, size, c)], tint + "24")).child(outline(cut(size, size, c, 0.5), tint)))
     .child(div().absolute().top(0).left(0).size_full()
       .when(Boolean(alarm), (el) => el.loop("opacity", { from: 0.35, to: 1, period: PERIOD.quick }))
       .when(fills.length > 0, (el) => el.child(fill(fills, ink)))
       .when(lines.length > 0, (el) => el.child(layer(lines.reduce((b, s) => b.add_polygon(at(s.l), Boolean(s.c)), PathBuilder.stroke(Math.max(1, 2 * k))), ink))))
     .when(scan, (el) => el.child(div().absolute().left(0).w(size).h(Math.max(1, Math.round(size / 12))).bg((on ? INK : tint) + "cc")
       .loop("top", { from: 0, to: size - 1, period: state === "background" ? PERIOD.slow : PERIOD.pulse, easing: "linear" })))
-    .when(Boolean(alarm), (el) => el.child(outline(cut(size, size, c, 0.5), alarm)));
+    .when(Boolean(alarm) && glass, (el) => el.child(div().absolute().top(0).left(0).size_full().rounded(r).border_1().border_color(alarm)))
+    .when(Boolean(alarm) && !glass, (el) => el.child(outline(cut(size, size, c, 0.5), alarm)));
 }

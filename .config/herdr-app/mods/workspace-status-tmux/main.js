@@ -19,7 +19,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, theme, run, window as appWindow, keys, focused, shared, terminals, layout, fonts, settings } from "herdr";
-import { INK, PLATE, isHud, fill, outline, cut, caps, slash, readout, TEXT, HEIGHT } from "./hud.js";
+import { INK, PLATE, isHud, isGlass, GLASS, INSET, sheen, fill, outline, cut, caps, slash, readout, TEXT, HEIGHT } from "./hud.js";
 
 const CHECKLIST = "\u{F45E}", PULL_REQUEST = "\u{F407}";
 const WHITE = "#ffffff", BLACK = "#000000", GREY = "#2f323c", CREAM = "#f4ecd8", CREAM_HOVER = "#e3d8bd";
@@ -89,38 +89,65 @@ export default class WorkspaceStatus extends View {
       if (panel && !panel.hidden && find(root, "panel-body")?.active === id) run("layout.hide", { id: "panel" });
       else { run("layout.select", { stack: "panel-body", child: id }); run("layout.show", { id: "panel" }); }
     };
+    // What the toggles show now: the side panel's view while the panel is open, and the queue column.
+    const root = layout(), panel = find(root, "panel"), column = find(root, "queue");
+    const view = panel && !panel.hidden ? find(root, "panel-body")?.active : null, queueOpen = Boolean(column) && !column.hidden;
     // `pulse`: the status means something needs you.
     const items = [
-      mcp && { id: "mcp", mark: icon("layers"), label: "MCP", n: mcp.enabled,
+      mcp && { id: "mcp", mark: icon("layers"), label: "MCP", n: mcp.enabled, on: view === "mcp",
         status: mcp.attention > 0 || mcp.configChanged ? t.blocked : null,
         tip: `MCP servers of the omo session in ${mcp.target}${mcp.attention ? `: ${mcp.attention} need${mcp.attention === 1 ? "s" : ""} you` : ""}`,
         click: () => toggle("mcp") },
-      omo && { id: "omo", mark: icon("terminal"), label: "omo", n: omo.panes,
+      omo && { id: "omo", mark: icon("terminal"), label: "omo", n: omo.panes, on: view === "omo",
         status: omo.needs > 0 ? t.blocked : null, pulse: omo.needs > 0,
         tip: `omo in tmux: ${omo.panes} pane${omo.panes === 1 ? "" : "s"}${omo.needs ? `, ${omo.needs} need${omo.needs === 1 ? "s" : ""} you` : ""}${omo.working ? `, ${omo.working} working` : ""}`,
         click: () => toggle("omo") },
-      jobs && { id: "jobs", mark: icon("clock"), label: "Jobs", n: jobs.count,
+      jobs && { id: "jobs", mark: icon("clock"), label: "Jobs", n: jobs.count, on: view === "jobs",
         status: jobs.count > 0 ? t.working : null,
         tip: `Background jobs of omo in tmux: ${jobs.count}${jobs.here ? `, ${jobs.here} in this session` : ""}`,
         click: () => toggle("jobs") },
-      prds && { id: "prds", mark: glyph(CHECKLIST, "file-text"), label: "PRDs", n: prdCount,
+      prds && { id: "prds", mark: glyph(CHECKLIST, "file-text"), label: "PRDs", n: prdCount, on: view === "prds",
         status: prds.problem ? t.blocked : null,
         tip: prds.problem ? `Studio PRDs of omo in tmux: ${prds.problem}` : `Studio PRDs that omo panes in tmux are working on: ${prdCount}`,
         click: () => toggle("prds") },
-      reviews && { id: "reviews", mark: glyph(PULL_REQUEST, "git-compare"), label: "Reviews", n: reviewCount,
+      reviews && { id: "reviews", mark: glyph(PULL_REQUEST, "git-compare"), label: "Reviews", n: reviewCount, on: view === "reviews",
         status: reviewProblem ? t.blocked : reviewRunning ? t.working : null,
         tip: reviews.problem || `${reviewCount} open PRs in view${reviewRunning ? ", review running" : ""}${reviewProblem ? ", review problem" : ""}`,
         click: () => toggle("reviews") },
-      queue && { id: "queue", mark: icon("circle-check"), label: "Queue", n: queue.length,
+      queue && { id: "queue", mark: icon("circle-check"), label: "Queue", n: queue.length, on: queueOpen,
         status: queue.length > 0 ? (asks ? t.accent : t.done) : null, pulse: asks > 0,
         tip: `Priority queue: ${queue.length ? `${queue.length} card${queue.length === 1 ? "" : "s"}${asks ? `, ${asks} need${asks === 1 ? "s" : ""} you` : ""}` : "nothing needs you"} (⌘⇧J)`,
         click: () => run("layout.toggle", { id: "queue" }) },
     ].filter(Boolean);
     const machine = { mark: icon(space?.machine ? "server" : "monitor"), label: space?.machine ?? "This Computer" };
     const mono = settings().font_family ?? "JetBrains Mono";
-    return isHud()
-      ? this.hud(t, machine, branch, items, mono)
-      : this.blocks(t, machine, branch, items, mono);
+    if (isHud()) return this.hud(t, machine, branch, items, mono);
+    return isGlass() ? this.glass(t, machine, branch, items, mono) : this.blocks(t, machine, branch, items, mono);
+  }
+
+  // netrunner's liquid glass in the HUD's blocks, square and steady: where you are as a solid yellow block at the bar's
+  // left edge with the branch after it, then each panel's toggle as its icon and label with its number in a block (tinted
+  // cyan, or filled in its state's colour with dark ink while it has one, faded at zero), lit while its panel shows; the
+  // palette's key in a keycap at the end.
+  glass(t, machine, branch, items, mono) {
+    const pill = (id, click = null, tip = null, on = false) => h_flex().id(id).h(22).px(8).gap(6).flex_none().items_center().rounded(2)
+      .when(on, (el) => el.bg(GLASS.line).text_color(t.foreground))
+      .when(Boolean(tip), (el) => el.tooltip(tip))
+      .when(Boolean(click), (el) => el.cursor_pointer().on_click(click).hover((s) => s.bg(GLASS.hover).text_color(t.foreground)));
+    const key = this.paletteKey();
+    return h_flex().relative().size_full().pr(INSET.bar - 8).gap(2).items_center().text_size(TEXT.small).text_color(t.muted)
+      .children(sheen(14))
+      .child(h_flex().id("machine-chip").h_full().flex_none().pl(INSET.bar).pr(12).gap(8).items_center().bg(t.blocked).text_color(INK).font_weight(600)
+        .child(machine.mark).child(machine.label))
+      .when(Boolean(branch), (el) => el.child(h_flex().id("branch-chip").h_full().flex_none().items_center().gap(6).pl(10).pr(6).text_color(t.working)
+        .child(icon("branch")).child(div().font_family(mono).child(branch))))
+      .children(items.map((c) => pill(`${c.id}-chip`, c.click, c.tip, c.on).when(c.n === 0 && !c.on, (el) => el.text_color(t.dim)).child(c.mark).child(c.label)
+        .when(c.n !== null && c.n !== undefined, (el) => el.child(readout(t, c.n, { status: c.status }).when(c.n === 0 && !c.status, (r) => r.opacity(0.45))))))
+      .child(div().flex_1())
+      .child(pill("palette", () => run("app.palette")).text_color(t.dim)
+        .when(Boolean(key), (el) => el.child(div().h(HEIGHT.chip).px(6).flex().items_center().rounded(2).border_1().border_color(GLASS.line)
+          .font_family(mono).font_weight(700).text_color(t.foreground).child(key)))
+        .child("Commands"));
   }
 
   blocks(t, machine, branch, items, mono) {

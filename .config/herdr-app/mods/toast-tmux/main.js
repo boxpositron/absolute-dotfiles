@@ -6,7 +6,7 @@
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, run, theme } from "herdr";
-import { INK, PLATE, frame, caps, button, TEXT, HEIGHT } from "./hud.js";
+import { INK, PLATE, frame, caps, button, isGlass, glassPlate, TEXT, HEIGHT } from "./hud.js";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -26,7 +26,8 @@ export default class Toast extends View {
       .items_center()
       .cursor_pointer()
       .hover((s) => s.opacity(0.92))
-      .children(frame(10, { bg: PLATE.slice(0, 7), line: tone }))
+      // On netrunner's glass, a glass plate rimmed in the level's colour.
+      .children(isGlass() ? glassPlate(14, tone.slice(0, 7) + "8c") : frame(10, { bg: PLATE.slice(0, 7), line: tone }))
       .on_click(() => {
         if (p.action?.name) run(p.action.name, p.action.args ?? {});
         closeOverlay(p.overlay);

@@ -9,7 +9,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, shared, setShared, terminals, layout, run } from "herdr";
 import { fileIcon } from "./file-icons.js";
-import { INK, isHud, mono, display, frame, caps, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
+import { isGlass, INK, isHud, mono, display, frame, caps, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
 
 function location() {
   const space = spaces().find(s => s.active), f = focused();
@@ -219,7 +219,7 @@ export default class Files extends View {
         .tooltip(tip).on_click(onClick).child(svg(icon).size(14).relative())
       : div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
         .hover((s) => s.bg(t.hover)).tooltip(tip).on_click(onClick).child(svg(icon).size(14).text_color(t.muted));
-    return v_flex().id("files").size_full().min_h(0).rounded(hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(hud ? t.accent + "4d" : t.border).text_color(t.foreground).text_size(TEXT.body)
+    return v_flex().id("files").size_full().min_h(0).rounded(hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(hud ? t.accent + "4d" : isGlass() ? "#00000000" : t.border).text_color(t.foreground).text_size(TEXT.body)
       .child(h_flex().h(HEIGHT.bar).flex_none().px(16).gap(8).items_center().border_b(1).border_color(hud ? t.accent + "59" : t.border)
         .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(hud ? t.accent : t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
         .child(hud ? hudTitle(t, "Files", TEXT.display) : div().font_semibold().child("Files"))

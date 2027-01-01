@@ -4,7 +4,7 @@
 import { View, div, svg, list } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, Button, Checkbox, TextView, Editor, EditorState, Input, InputState, Textarea, TextareaState } from "gpui-base";
 import { exec, home, theme, props, shared, setShared, checking, readTextFile, openOverlay, closeOverlay, nextCommand } from "herdr";
-import { INK, isHud, spinner, display, mono, fill, frame, modalFrame, caps, readout, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
+import { isGlass, INK, isHud, spinner, display, mono, fill, frame, modalFrame, caps, readout, button as hudButton, title as hudTitle, TEXT, PERIOD, HEIGHT } from "./hud.js";
 
 const COMMAND = () => [`${home()}/.bun/bin/bun`, `${home()}/.local/bin/pr-review`];
 const SEVERITIES = ["blocker", "major", "minor", "nit"];
@@ -369,7 +369,7 @@ export default class Reviews extends View {
       .child(h_flex().gap(6).flex_wrap().items_center()
         .when(!r, (el) => el.child(this.label(t, "Not reviewed", t.dim)))
         .when(r?.state === "running", (el) => el
-          .child(this.hud ? spinner(t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(PERIOD.quick))
+          .child((this.hud || isGlass()) ? spinner(t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(PERIOD.quick))
           .child(this.label(t, `Reviewing ${elapsed(Date.now() - Date.parse(r.started_at))}`, t.working)))
         .when(r?.state === "failed", (el) => el.child(this.label(t, "Failed", t.ansi1).tooltip(r.error ?? "Review failed")))
         .when(r?.state === "done" && Boolean(r.error), (el) => el.child(this.badge(t, "Post failed", t.ansi1).tooltip(r.error)))
@@ -463,7 +463,7 @@ export default class Reviews extends View {
       action: this.action(t, "show-other", `Show ${other}`, () => setShared("pr.reviews.filter", other)),
     });
     return v_flex().id("reviews").track_focus(this.handle).size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden()
-      .bg(t.background).border_1().border_color(this.hud ? t.accent + "4d" : t.border).text_color(t.foreground).text_size(UI.body)
+      .bg(t.background).border_1().border_color(this.hud ? t.accent + "4d" : isGlass() ? "#00000000" : t.border).text_color(t.foreground).text_size(UI.body)
       .child(h_flex().h(HEIGHT.bar).flex_none().px(UI.inset).gap(UI.gap).items_center().border_b(1).border_color(this.hud ? t.accent + "33" : t.border)
         .child(this.hud ? hudTitle(t, "Reviews", TEXT.display) : div().font_semibold().child("Reviews"))
         .child(this.hud ? readout(t, count) : this.badge(t, String(count)))
@@ -630,7 +630,7 @@ export default class Reviews extends View {
         .when(Boolean(this.problem), (el) => el.child(div().text_color(t.ansi1).child(this.problem)))
         .when(!r && !this.problem, (el) => el.child(div().text_color(t.muted).child("Reading review...")))
         .when(r?.state === "running", (el) => el.child(h_flex().gap(UI.gap).items_center()
-          .child(this.hud ? spinner(t.working, 14, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(PERIOD.quick))
+          .child((this.hud || isGlass()) ? spinner(t.working, 14, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(14).text_color(t.working).spin(PERIOD.quick))
           .child(`${r.phase ?? "fetching"}: review running. Findings will appear here.`)))
         .when(r?.state === "failed", (el) => el.child(v_flex().gap(UI.gap)
           .child(div().text_color(t.ansi1).child(r.error || "Review failed. Re-run from the panel."))

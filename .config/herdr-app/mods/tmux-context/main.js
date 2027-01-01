@@ -23,7 +23,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, home, appHome, focused, panes, spaces, terminals, readTextFile, watchFolder, shared, setShared, theme, props, openOverlay, closeOverlay, notify, nextCommand, run } from "herdr";
-import { INK, isHud, spinner, display, mono, frame, caps, readout, modalFrame, TEXT, PERIOD, HEIGHT } from "./hud.js";
+import { INK, isHud, isGlass, sheen, spinner, display, mono, frame, caps, readout, modalFrame, TEXT, PERIOD, HEIGHT, INSET } from "./hud.js";
 
 const SEP = "|^|";
 const RANK = { error: 6, input: 5, done: 4, partial: 4, working: 3, background: 2, idle: 1 };
@@ -540,8 +540,10 @@ export default class TmuxContext extends View {
     const ctx = this.ctx?.key === this.ctxKey() ? this.ctx : null;
     const g = ctx?.git ?? null;
     const hud = isHud();
-    return v_flex().id("tmux-context").size_full().min_h(0).px(16).py(10).gap(4).overflow_hidden()
-      .when(!hud, (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+    return v_flex().id("tmux-context").size_full().min_h(0).px(isGlass() ? INSET.card : 16).py(isGlass() ? 12 : 10).gap(4).overflow_hidden()
+      // On netrunner's glass the layout's card frames it, with light along its top.
+      .when(!hud && !isGlass(), (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .when(isGlass(), (el) => el.relative().children(sheen(18)))
       .when(hud, (el) => el.relative().children(frame(10, { bg: t.chrome, line: t.accent + "4d" })))
       .text_color(t.foreground).text_size(TEXT.body)
       .when(terminal && !w, (el) => el.child(div().text_size(TEXT.small).text_color(t.dim).child("Finding the tmux pane…")))

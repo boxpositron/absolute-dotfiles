@@ -3,7 +3,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, spaces, panes, knownAgents, run, openOverlay, closeOverlay, props, window, keys, shared, setShared } from "herdr";
-import { modalFrame, caps, mono, TEXT, HEIGHT } from "./hud.js";
+import { modalFrame, caps, mono, isGlass, GLASS, TEXT, HEIGHT } from "./hud.js";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -48,7 +48,9 @@ export default class NewMenu extends View {
     const hot = enabled && this.hover === id;
     return h_flex().id(id).relative().h(HEIGHT.row).px(10).gap(10).items_center().flex_none()
       .text_color(enabled ? t.foreground : t.dim).when(enabled, el => el.cursor_pointer())
-      .when(hot, el => el.bg(t.accent + "26").child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)))
+      // On netrunner's glass the hovered row gets a soft rounded highlight in place of the pink wash and edge.
+      .when(hot && isGlass(), el => el.rounded(8).bg(GLASS.hover))
+      .when(hot && !isGlass(), el => el.bg(t.accent + "26").child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)))
       .on_hover((hovered, cx) => {
         if (hovered) this.hover = id;
         else if (this.hover === id) this.hover = null;
@@ -78,7 +80,7 @@ export default class NewMenu extends View {
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
           () => run("tab.new", { name: a.name, space: space?.id, argv: a.run }), a.installed ? (i < 9 ? String(i + 1) : "") : "not installed", a.installed)))
         .when(this.failed || this.agents.length === 0, el => el.child(div().px(10).py(6).text_color(t.dim).child(caps(this.failed ? "Could not check installed agents" : "Checking installed agents…", TEXT.body, 500)))))
-      .child(div().h(1).mx(8).my(4).bg(t.accent + "59"))
+      .child(div().h(1).mx(8).my(4).bg(isGlass() ? GLASS.line : t.accent + "59"))
       .child(this.row("space", div().w(14).font_family(mono()).child("+"), caps("New space", TEXT.name), () => run("space.new"), shortcut("space.new")))
       .child(this.row("worktree", svg("mods/workspace-chrome/branch.svg").size(14), caps("New worktree…", TEXT.name), () => openOverlay({ mod: "worktree", kind: "dialog", width: 460, height: 280, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "new" } }), "", Boolean(space)))
       .child(this.row("worktree-open", svg("mods/workspace-chrome/branch.svg").size(14), caps("Open worktree\u2026", TEXT.name), () => openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480, props: { space: space?.id, folder: panes().find(p => p.focused)?.cwd, action: "open" } }), "", Boolean(space)));

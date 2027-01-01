@@ -31,7 +31,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, home, nextCommand, run, theme, shared, setShared, props, focused, watchFolder } from "herdr";
-import { INK, isHud, spinner, mono, display, fill, caps, readout, button as hudButton, title as hudTitle, TEXT, MOTION, PERIOD, HEIGHT } from "./hud.js";
+import { isGlass, INK, isHud, spinner, mono, display, fill, caps, readout, button as hudButton, title as hudTitle, TEXT, MOTION, PERIOD, HEIGHT } from "./hud.js";
 
 const listTick = () => `${home()}/.local/state/omo-status/list`;
 const remoteTick = () => `${home()}/.local/state/omo-status/remote`;
@@ -270,8 +270,8 @@ export default class OmoTmux extends View {
   }
 
   status(t, state) {
-    if (state === "working") return this.hud ? spinner(t.working, 12, PERIOD.quick).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.quick);
-    if (state === "background") return this.hud ? spinner(t.ansi5, 12, PERIOD.slow).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.ansi5).spin(PERIOD.slow);
+    if (state === "working") return (this.hud || isGlass()) ? spinner(t.working, 12, PERIOD.quick).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(PERIOD.quick);
+    if (state === "background") return (this.hud || isGlass()) ? spinner(t.ansi5, 12, PERIOD.slow).mx(1) : svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.ansi5).spin(PERIOD.slow);
     if (state === "input" || state === "error") {
       const color = state === "error" ? t.ansi1 : t.blocked;
       // netrunner's HUD: a solid tone block with dark ink and a slanted end.
@@ -392,9 +392,9 @@ export default class OmoTmux extends View {
     const empty = !list ? "Reading omo-status…" : this.problem ?? (idle ? "Nothing needs you." : "No omo running in tmux.");
     const panesText = `${this.panes.length} pane${this.panes.length === 1 ? "" : "s"}`, needsText = `${needs} need${needs === 1 ? "s" : ""} you`;
     const spacesIcon = this.syncing
-      ? (this.hud ? spinner(t.working, 13, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(13).text_color(t.working).spin(PERIOD.quick))
+      ? ((this.hud || isGlass()) ? spinner(t.working, 13, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(13).text_color(t.working).spin(PERIOD.quick))
       : svg("mods/workspace-chrome/layers.svg").size(14);
-    return v_flex().id("omo").size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(this.hud ? t.accent + "4d" : t.border).text_color(t.foreground).text_size(TEXT.body)
+    return v_flex().id("omo").size_full().min_h(0).rounded(this.hud ? 0 : 10).overflow_hidden().bg(t.background).border_1().border_color(this.hud ? t.accent + "4d" : isGlass() ? "#00000000" : t.border).text_color(t.foreground).text_size(TEXT.body)
       .child(h_flex().h(HEIGHT.bar).flex_none().px(12).gap(8).items_center().border_b(1).border_color(this.hud ? t.accent + "33" : t.border)
         .when(!this.hud, (el) => el.child(div().font_semibold().child("omo in tmux"))
           .child(this.badge(t, panesText))

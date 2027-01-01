@@ -26,7 +26,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, spaces, panes, terminals, run, hc, exec, home, theme, settings, props, closeOverlay, shared, setShared, notify } from "herdr";
-import { INK, isHud, spinner, display, frame, modalFrame, caps, title as hudTitle, TEXT, MOTION, PERIOD, HEIGHT } from "./hud.js";
+import { isGlass, INK, isHud, spinner, display, frame, modalFrame, caps, title as hudTitle, TEXT, MOTION, PERIOD, HEIGHT } from "./hud.js";
 
 // The popup's own fill in ash: the theme's popover without its alpha, so the list never shows through.
 const solid = (c) => (typeof c === "string" && c.length === 9 ? c.slice(0, 7) : c);
@@ -432,12 +432,12 @@ export default class Picker extends View {
   }
 
   spinner(t, color) {
-    return this.hud ? spinner(color ?? t.dim, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(color ?? t.dim).spin(PERIOD.quick);
+    return (this.hud || isGlass()) ? spinner(color ?? t.dim, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(color ?? t.dim).spin(PERIOD.quick);
   }
 
   glyph(t, st) {
-    if (st === "working") return this.hud ? spinner(t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick);
-    if (st === "background") return this.hud ? spinner(t.ansi5, 12, PERIOD.slow) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.ansi5).spin(PERIOD.slow);
+    if (st === "working") return (this.hud || isGlass()) ? spinner(t.working, 12, PERIOD.quick) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(PERIOD.quick);
+    if (st === "background") return (this.hud || isGlass()) ? spinner(t.ansi5, 12, PERIOD.slow) : svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.ansi5).spin(PERIOD.slow);
     // partial: a step done with tasks still open (omo-status).
     return div().w(12).flex_none().text_color(st === "partial" ? t.done : t[st] ?? t.dim)
       .when(st === "blocked", (el) => el.loop("opacity", { from: 0.45, to: 1, period: PERIOD.pulse }))

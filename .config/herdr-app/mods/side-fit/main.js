@@ -1,5 +1,8 @@
 // side-fit: keeps the terminal wide when the window narrows, and arranges the right column (the netrunner layout).
 //
+// The folder strip (`panel-context`, tmux-context) names the folder Files and Changes show, so it shows above the side
+// panel only while one of those is the panel's view, and hides above the others (omo, MCP, Jobs, PRDs, Reviews...).
+//
 // The side panel and the priority queue share one column at the right (`right`) as an accordion: one part is expanded
 // and the other, when open, folds to a 40 px bar of its own (`queue-bar`, `panel-bar`, drawn by this mod with props
 // {bar}). Toggles still show and hide `panel` and `queue`, so a part shown from anywhere (its status chip, Files and
@@ -25,7 +28,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { layout, run, openOverlay, closeOverlay, props, shared, setShared, window, nextCommand, checking, theme, settings } from "herdr";
-import { isHud, display, frame, caps, readout, title as hudTitle, TEXT, HEIGHT } from "./hud.js";
+import { isHud, isGlass, display, frame, caps, readout, title as hudTitle, TEXT, HEIGHT, INSET } from "./hud.js";
 
 // netrunner.json's fixed sizes: tab bar, status bar, the work row's padding and gap, the focus edge, the sidebar divider,
 // the expanded sidebar's brand row.
@@ -39,9 +42,10 @@ const CLICK_MIN = 160, FLOAT_MIN = 240;
 const PANEL_MIN = 280, QUEUE_MIN = 340, PANEL_WIDTH = 420, QUEUE_WIDTH = 460, SIDEBAR_WIDTH = 268, SIDEBAR_OPEN = 160;
 // What floats gets a solid base under the layout's glass, or the terminal's text would show through it.
 const BASE = "#0a0a14f5", LINE = { width: 1, color: "#00f0ff40" }, SCRIM = "#05050b40";
-// The right column's parts, top to bottom, and the side panel's views as its bar names them.
+// The right column's parts, top to bottom, the side panel's views as its bar names them, and the views about a folder.
 const PARTS = ["queue", "panel"];
-const VIEWS = { files: "Files", changes: "Changes", mcp: "MCP", omo: "omo in tmux", jobs: "Jobs", prds: "PRDs", reviews: "Reviews" };
+const VIEWS = { files: "Files", changes: "Changes", mcp: "MCP", omo: "omo in tmux", jobs: "Jobs", prds: "PRDs", reviews: "Reviews", requests: "Requests" };
+const FOLDER_VIEWS = new Set(["files", "changes"]);
 
 // acc: the right column as this last arranged it. rightPx, rightFor: the docked width this last gave the column, and the
 // part it was sized for, so a drag of its edge can be told from its own resizes.
@@ -56,7 +60,27 @@ function find(node, id) {
   return null;
 }
 
-const rail = () => (window()?.platform === "macos" ? 84 : 44);
+// The view the side panel shows: its stack's active child, else the first.
+function panelView(root) {
+  const body = find(root, "panel-body");
+  return body?.active ?? body?.children?.[0]?.id ?? null;
+}
+
+// Shows the folder strip over Files and Changes and hides it over the other views. True when it changed the layout.
+function strip(root) {
+  const node = find(root, "panel-context");
+  if (!node) return false;
+  const want = FOLDER_VIEWS.has(panelView(root));
+  if (Boolean(node.hidden) === !want) return false;
+  run(want ? "layout.show" : "layout.hide", { id: "panel-context" });
+  return true;
+}
+
+// On macOS the rail centres the window buttons (the layout's traffic_lights, 52 px wide, in window px, which don't
+// zoom), on glass inside a card that starts 10 px in.
+const rail = () => window()?.platform === "macos"
+  ? Math.round((2 * (layout()?.traffic_lights?.[0] ?? 12) + 52) / settings().zoom - (isGlass() ? 20 : 0))
+  : 44;
 const prefs = () => shared("side.fit") ?? {};
 function setPrefs(patch) {
   const now = prefs(), next = { ...now, ...patch };
@@ -250,6 +274,7 @@ function fold(st) {
 
 // True when it changed the layout, so another pass should follow once the change shows.
 function steer() {
+  if (strip(layout())) return true;
   let st = read();
   if (!st || !S.win || !S.body) return false;
   if (accordion(st)) return true;
@@ -311,13 +336,14 @@ function bar(part) {
   const t = theme(), queue = part === "queue";
   const items = queue ? shared("omo.queue")?.items ?? [] : [];
   const needs = items.filter((i) => !i.pinned && (i.kind === "input" || i.kind === "error" || i.kind === "blocked")).length;
-  const title = queue ? "PRIORITY QUEUE" : VIEWS[find(layout(), "panel-body")?.active] ?? "Side panel";
+  const view = panelView(layout());
+  const title = queue ? "PRIORITY QUEUE" : VIEWS[view] ?? "Side panel";
   const detail = queue
     ? needs ? `${needs} need${needs === 1 ? "s" : ""} you` : `${items.length} card${items.length === 1 ? "" : "s"}`
-    : shared("tmux.where")?.cwd?.split("/").filter(Boolean).pop() ?? "";
+    : FOLDER_VIEWS.has(view) ? shared("tmux.where")?.cwd?.split("/").filter(Boolean).pop() ?? "" : "";
   const hud = isHud();
-  return h_flex().id(`side-fit-${part}-bar`).size_full().px(12).gap(10).items_center().overflow_hidden().cursor_pointer()
-    .when(!hud, (el) => el.rounded(10).hover((s) => s.bg(t.hover)))
+  return h_flex().id(`side-fit-${part}-bar`).size_full().px(isGlass() ? INSET.bar : 12).gap(10).items_center().overflow_hidden().cursor_pointer()
+    .when(!hud, (el) => el.rounded(isGlass() ? 0 : 10).hover((s) => s.bg(t.hover)))
     .when(hud, (el) => el.relative().children(frame(8, { bg: t.chrome, line: (queue ? t.accent : t.working) + "4d" })).hover((s) => s.opacity(0.8)))
     .tooltip(`Expand ${queue ? "the priority queue" : title}`)
     .on_click(() => run("layout.show", { id: part }))
